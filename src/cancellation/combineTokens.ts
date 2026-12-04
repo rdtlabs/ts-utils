@@ -32,7 +32,7 @@ function _combine(
   cancellations: CancellationToken[],
 ): CancellationToken {
   const controller = new AbortController();
-  const abortListener = () => controller.abort();
+  const abortListener = (reason: unknown) => controller.abort(reason);
 
   let listeners = new Array<() => void>();
   let earliest: CancellationToken | undefined;
@@ -41,7 +41,7 @@ function _combine(
     const signal = unwrapAbortSignal(c);
     signal.addEventListener("abort", abortListener, { once: true });
     listeners.push(
-      () => signal.removeEventListener("abort", abortListener),
+      () => signal.removeEventListener("abort", () => abortListener(signal.reason)),
     );
   };
 
@@ -64,7 +64,7 @@ function _combine(
     const timeout = getTimeout(c);
     if (timeout === undefined) {
       addEventListener(c);
-    } else if (!earliest || timeout > getTimeout(earliest)!) {
+    } else if (!earliest || timeout < getTimeout(earliest)!) {
       earliest = c; // keep the nearest timeout
     }
   }

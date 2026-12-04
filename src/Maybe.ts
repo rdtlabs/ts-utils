@@ -156,7 +156,7 @@ type TrueResult<T> = {
 };
 
 type FalseResult = {
-  value?: undefined;
+  value?: never;
   ok: false;
 };
 

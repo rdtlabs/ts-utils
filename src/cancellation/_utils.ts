@@ -53,6 +53,11 @@ export function __createToken(
       }
     },
     register(callback: (token: CancellationToken) => void): () => void {
+      if (cancellation.isCancelled) {
+        queueMicrotask(() => callback(cancellation));
+        return () => {};
+      }
+
       const cb = () => callback(cancellation);
 
       signal.addEventListener("abort", cb, { once: true });
