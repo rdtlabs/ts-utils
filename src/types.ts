@@ -47,11 +47,14 @@ export const TimeoutInput: {
   minMs(a: TimeoutInput, b?: TimeoutInput): number;
 } = {
   deriveTimeout(timeout: TimeoutInput): number {
-    const millis = timeout instanceof Date
-      ? timeout.getTime() - Date.now()
-      : typeof timeout === "number"
-      ? timeout
-      : timeout?.remainingMillis;
+    let millis: number;
+    if (timeout instanceof Date) {
+      millis = timeout.getTime() - Date.now();
+    } else if (typeof timeout === "number") {
+      millis = timeout;
+    } else {
+      millis = timeout?.remainingMillis;
+    }
 
     if (typeof millis !== "number" || Number.isNaN(millis)) {
       throw new TypeError("Invalid timeout");

@@ -48,6 +48,18 @@ export interface ReadonlyList<T> extends ReadonlyArray<T> {
 }
 
 /**
+ * Array methods create their result with `new species(length)`, which the
+ * List constructor would treat as a list holding that number.
+ */
+function speciesOf(ctor: new () => unknown[]): ArrayConstructor {
+  return function (length = 0) {
+    const list = new ctor();
+    list.length = length;
+    return list;
+  } as unknown as ArrayConstructor;
+}
+
+/**
  * A List type that extends Array providing additional functionl
  * methods (e.g., `groupBy`)
  */
@@ -58,18 +70,8 @@ export class List<T> extends Array<T> {
     this.push(...args);
   }
 
-  /**
-   * Array methods create their result with `new species(length)`, which the
-   * constructor would treat as a list holding that number.
-   */
   static override get [Symbol.species](): ArrayConstructor {
-    // deno-lint-ignore no-this-alias
-    const ctor = this;
-    return function (length = 0) {
-      const list = new ctor();
-      list.length = length;
-      return list;
-    } as unknown as ArrayConstructor;
+    return speciesOf(this);
   }
 
   /**

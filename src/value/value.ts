@@ -387,7 +387,7 @@ function copyProps(
 }
 
 function copyDate(date: Date): Date {
-  return Object.freeze(new Date(date.getTime()));
+  return Object.freeze(new Date(date));
 }
 
 function copyFlatProp(value: unknown, key: string): unknown {
