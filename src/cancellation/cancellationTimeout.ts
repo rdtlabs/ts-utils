@@ -46,33 +46,13 @@ export function cancellationTimeout(timeoutInput: TimeoutInput): CancellationTok
     [timeoutSym]: derivedTimeout,
     [Symbol.dispose]: () => {
       clearTimeout(timerId);
-      globalThis.removeEventListener(
-        "beforeunload", sysShutdown
-      );
       abortController.abort(new DisposedError());
-    }
+    },
   });
 
-  const sysShutdown = () => {
-    try {
-      clearTimeout(timerId);
-      if (!abortController.signal.aborted) {
-        abortController.abort("beforeunload event. shutting down cancellation timer");
-      }
-    } catch (error) {
-      console.warn(error);
-    }
-  }
-
-  const timerId = setTimeout(() => {
-    globalThis.removeEventListener(
-      "beforeunload", sysShutdown
-    );
-    abortController.abort();
-  }, Math.max(0, derivedTimeout));
-
-  globalThis.addEventListener(
-    "beforeunload", sysShutdown
+  const timerId = setTimeout(
+    () => abortController.abort(),
+    Math.max(0, derivedTimeout),
   );
 
   return cancellation as CancellationToken & Disposable;

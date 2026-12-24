@@ -71,13 +71,13 @@ export const executors = Object.freeze({
     };
   },
 
-  immediate: <Executor> {
+  immediate: {
     execute: (callable, cancellation) => {
       return executors.invoke(callable, cancellation);
     },
-  },
+  } as Executor,
 
-  task: <Executor> {
+  task: {
     execute: <T>(
       callable: Callable<T | PromiseLike<T>>,
       cancellation?: CancellationInput,
@@ -88,9 +88,9 @@ export const executors = Object.freeze({
         );
       });
     },
-  },
+  } as Executor,
 
-  micro: <Executor> {
+  micro: {
     execute: <T>(
       callable: Callable<T | PromiseLike<T>>,
       cancellation?: CancellationInput,
@@ -101,7 +101,7 @@ export const executors = Object.freeze({
         );
       });
     },
-  },
+  } as Executor,
 
   invoke: (callable, cancellationInput) => {
     const token = CancellationInput.of(cancellationInput);

@@ -212,7 +212,9 @@ export function valueEquals(a: unknown, b: unknown): boolean {
 
 function deepEquals(a: unknown, b: unknown): boolean {
   if (a === b) return true;
-  if (a == null || b == null) return a === b;
+  if (a === null || a === undefined || b === null || b === undefined) {
+    return false;
+  }
 
   if (typeof a !== "object" || typeof b !== "object") return false;
 

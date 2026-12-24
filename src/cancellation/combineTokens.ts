@@ -41,7 +41,8 @@ function _combine(
     const signal = unwrapAbortSignal(c);
     signal.addEventListener("abort", abortListener, { once: true });
     listeners.push(
-      () => signal.removeEventListener("abort", () => abortListener(signal.reason)),
+      () =>
+        signal.removeEventListener("abort", () => abortListener(signal.reason)),
     );
   };
 

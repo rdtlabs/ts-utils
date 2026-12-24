@@ -228,3 +228,24 @@ Deno.test("Cancellable.promise with cancellation erorr", async () => {
     unfinishedPromise[Symbol.dispose]();
   }
 });
+
+Deno.test("CancellationToken timeout works without global event listeners", async () => {
+  // Node has no globalThis.addEventListener or removeEventListener
+  const { addEventListener, removeEventListener } = globalThis;
+  Object.assign(globalThis, {
+    addEventListener: undefined,
+    removeEventListener: undefined,
+  });
+
+  try {
+    const expiring = Cancellable.timeout(1);
+    await new Promise<void>((resolve) => expiring.register(() => resolve()));
+    assert(expiring.isCancelled);
+
+    const disposed = cancellationTimeout(60_000);
+    disposed[Symbol.dispose]();
+    assert(disposed.isCancelled);
+  } finally {
+    Object.assign(globalThis, { addEventListener, removeEventListener });
+  }
+});

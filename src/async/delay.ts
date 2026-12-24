@@ -16,7 +16,7 @@ export function delay(
   cancellationToken?: CancellationToken,
 ): Promise<void> & Disposable {
   let rej!: (reason: unknown) => void;
-  let id!: number;
+  let id!: ReturnType<typeof setTimeout>;
   let unregister: (() => void) | undefined;
   const promise = new Promise<void>((resolve, reject) => {
     if (cancellationToken?.isCancelled === true) {

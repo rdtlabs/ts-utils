@@ -1,0 +1,43 @@
+// Imports every public entry in Node and exercises timeouts, which the Deno
+// test suite cannot check for Node. Needs a Node version that strips types by
+// default (22.18+). Run: node scripts/node-smoke.mjs
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+const root = new URL("../", import.meta.url);
+const config = JSON.parse(
+  readFileSync(new URL("deno.jsonc", root), "utf8")
+    .replace(/(^|\s)\/\/.*$/gm, ""),
+);
+
+const load = (entry) => import(new URL(config.exports[entry], root));
+
+for (const entry of Object.keys(config.exports)) {
+  test(`imports ${entry}`, async () => {
+    assert.ok(Object.keys(await load(entry)).length > 0);
+  });
+}
+
+test("timeout token cancels when it expires", async () => {
+  const { Cancellable } = await load("./cancellation");
+  const token = Cancellable.timeout(10);
+  assert.equal(token.isCancelled, false);
+  await new Promise((resolve) => token.register(resolve));
+  assert.equal(token.isCancelled, true);
+});
+
+test("timeout token can be disposed", async () => {
+  const { Cancellable } = await load("./cancellation");
+  const token = Cancellable.timeout(60_000);
+  token[Symbol.dispose]();
+  assert.equal(token.isCancelled, true);
+});
+
+test("numeric timeout cancels a pending operation", async () => {
+  const { Cancellable, CancellationError } = await load("./cancellation");
+  await assert.rejects(
+    Cancellable.invoke(() => new Promise(() => {}), 10),
+    CancellationError,
+  );
+});
