@@ -189,17 +189,9 @@ export class List<T> extends Array<T> {
    * `groupBy` method on the `List` interface.
    */
   groupBy(...args: unknown[]): Map<unknown, List<T>> {
-    const arg = args[0];
-    const fn = typeof arg === "function" ? arg : (v: T) => v[arg as keyof T];
     const map = new Map<unknown, List<T>>();
-    for (const value of this) {
-      const key = fn(value);
-      const group = map.get(key);
-      if (!group) {
-        map.set(key, new List<T>(value));
-      } else {
-        group.push(value);
-      }
+    for (const [key, group] of __groupBy(this, args[0])) {
+      map.set(key, List.from(group));
     }
     return map;
   }
@@ -302,15 +294,5 @@ export function groupBy<T>(...args: unknown[]): Map<unknown, T[]> {
 
 function __groupBy<T>(list: readonly T[], arg: unknown): Map<unknown, T[]> {
   const fn = typeof arg === "function" ? arg : (v: T) => v[arg as keyof T];
-  const map = new Map<unknown, T[]>();
-  for (const value of list) {
-    const key = fn(value);
-    const group = map.get(key);
-    if (group) {
-      group.push(value);
-    } else {
-      map.set(key, [value]);
-    }
-  }
-  return map;
+  return Map.groupBy(list, (value) => fn(value));
 }

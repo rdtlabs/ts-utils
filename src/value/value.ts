@@ -276,17 +276,7 @@ function deepEquals(a: unknown, b: unknown): boolean {
 
 /** Pairs each member of `a` with a different, equal member of `b`. */
 function haveEqualMembers(a: Iterable<unknown>, b: Iterable<unknown>): boolean {
-  const candidates = new Map<string, unknown[]>();
-  for (const item of b) {
-    const key = fingerprint(item);
-    const group = candidates.get(key);
-    if (group) {
-      group.push(item);
-    } else {
-      candidates.set(key, [item]);
-    }
-  }
-
+  const candidates = Map.groupBy(b, (item) => fingerprint(item));
   for (const item of a) {
     const group = candidates.get(fingerprint(item)) ?? [];
     const index = group.findIndex((other) => deepEquals(item, other));
@@ -360,22 +350,11 @@ function throwFrozen(kind: string): never {
  * Shadows methods of an immutable collection, whose data is private and so
  * cannot be changed through `Map.prototype` or `Set.prototype` either.
  */
-function sealCollection<
-  T extends {
-    forEach(callback: (value: unknown, key: unknown) => void): void;
-  },
->(
+function sealCollection<T extends object>(
   collection: T,
   kind: ValueObjectKind,
   methods: Record<string, unknown>,
 ): T {
-  const { forEach } = collection;
-  methods.forEach = (callback: (...args: unknown[]) => void, self?: unknown) =>
-    forEach.call(
-      collection,
-      (value, key) => callback.call(self, value, key, collection),
-    );
-
   for (const [name, value] of Object.entries(methods)) {
     Object.defineProperty(collection, name, { value });
   }

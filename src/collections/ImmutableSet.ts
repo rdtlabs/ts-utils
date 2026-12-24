@@ -78,15 +78,13 @@ export class ImmutableSet<T> implements Iterable<T>, ReadonlySet<T> {
     return this.values();
   }
 
-  /** Calls `callback` once for each value in the set. */
+  /** Calls `callback` once for each value in the set, with `thisArg` as its `this`. */
   forEach(
     callback: (value: T, value2: T, set: ReadonlySet<T>) => void,
     // deno-lint-ignore no-explicit-any, explicit-module-boundary-types
     thisArg?: any,
   ): void {
-    this.#data.forEach((value) =>
-      callback.call(thisArg, value, value, thisArg)
-    );
+    this.#data.forEach((value) => callback.call(thisArg, value, value, this));
   }
 
   /** Returns a new `Set` containing values present in both sets (ES2024). */

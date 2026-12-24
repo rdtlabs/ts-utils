@@ -88,13 +88,15 @@ export class ImmutableMap<K, V> implements Iterable<[K, V]>, ReadonlyMap<K, V> {
     return this.entries();
   }
 
-  /** Calls `callback` once for each entry in the map. */
+  /** Calls `callback` once for each entry in the map, with `thisArg` as its `this`. */
   forEach(
     callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void,
     // deno-lint-ignore no-explicit-any, explicit-module-boundary-types
     thisArg?: any,
   ): void {
-    this.#data.forEach((value, key) => callback(value, key, thisArg));
+    this.#data.forEach((value, key) =>
+      callback.call(thisArg, value, key, this)
+    );
   }
 
   // -- Derived immutable operations (return new instances) --

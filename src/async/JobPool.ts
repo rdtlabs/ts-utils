@@ -1,5 +1,5 @@
 import type { Callable } from "../types.ts";
-import { WorkerPool } from "./workerpool/WorkerPool.ts";
+import { createPool } from "./workerpool/_createPool.ts";
 import { deferred } from "./Deferred.ts";
 import {
   type CancellationInput,
@@ -19,9 +19,9 @@ export interface JobPool {
   /**
    * Submits a job to the pool for execution.
    *
-   * Cancelling rejects the returned promise at once. A queued job then never runs,
-   * but a running job cannot be interrupted and keeps its slot until it finishes.
-   * A job that never finishes therefore keeps its slot forever.
+   * Cancelling rejects the returned promise at once. A queued job then leaves the
+   * queue and never runs, but a running job cannot be interrupted and keeps its slot
+   * until it finishes. A job that never finishes therefore keeps its slot forever.
    * @param job The job to be executed.
    * @param cancellation An optional CancellationInput to cancel the job.
    * A timeout counts from submission, so it includes the time spent in the queue.
@@ -100,7 +100,7 @@ export function jobPool(options?: {
   maxConcurrency?: number;
   maxQueueLength?: number;
 }): JobPool {
-  const pool = new WorkerPool(options);
+  const pool = createPool(options);
   const jobPool = {
     onShutdown: () => pool.onShutdown(),
     shutdown: () => pool.shutdown(),
@@ -151,7 +151,10 @@ export function jobPool(options?: {
         };
 
         try {
-          pool.submit(Object.assign(run, { job, drop }));
+          const withdraw = pool.submit(Object.assign(run, { job, drop }));
+          // Frees the place in the queue; does nothing if the job is running
+          const unregister = cancellation.register(withdraw);
+          result.promise.then(unregister, unregister);
         } catch (error) {
           // The error is thrown to the caller, who never sees this promise
           result.promise.catch(() => {});

@@ -1,3 +1,4 @@
+import { chance } from "../chance.ts";
 import { DisposedError } from "../DisposedError.ts";
 import {
   DecryptionError,
@@ -43,19 +44,7 @@ export class Secret {
    * @returns A randomly generated string value.
    */
   static generateKey(): string {
-    const charset =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-    let result = "";
-    const randomArray = globalThis.crypto.getRandomValues(
-      new Uint8Array(generatedKeyLength),
-    );
-
-    for (let i = 0; i < generatedKeyLength; i++) {
-      const randomIndex = randomArray[i] % charset.length;
-      result += charset.charAt(randomIndex);
-    }
-
-    return result;
+    return chance.string(generatedKeyLength);
   }
 
   /**

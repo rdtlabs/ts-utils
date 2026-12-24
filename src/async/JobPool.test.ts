@@ -295,3 +295,72 @@ Deno.test("JobPool rejects pending jobs when disposed", async () => {
   await assertRejects(() => dropped, ShutdownError);
   await running;
 });
+
+Deno.test("JobPool forgets a queued job once it is cancelled", async () => {
+  const pool = new JobPool({ maxConcurrency: 1, maxQueueLength: 3 });
+  const sig = signal();
+  const ran: string[] = [];
+  const job = (name: string) => () => { ran.push(name); };
+  const running = pool.submit(() => sig.wait());
+
+  const { token, cancel } = createCancellation();
+  const kept = job("kept");
+  const last = job("last");
+  const cancelled = [pool.submit(job("first"), token)];
+  const promises = [pool.submit(kept)];
+  cancelled.push(pool.submit(job("third"), token));
+  assert(pool.isFull);
+
+  cancel();
+  for (const promise of cancelled) {
+    await assertRejects(() => promise, CancellationError);
+  }
+  assert(!pool.isFull);
+
+  promises.push(pool.submit(last), pool.submit(last));
+  assert(pool.isFull);
+  assertThrows(() => pool.submit(last), QueueLengthExceededError);
+
+  sig.notify();
+  await Promise.all([running, ...promises]);
+  assertEquals(ran, ["kept", "last", "last"]);
+});
+
+Deno.test("JobPool.shutdownNow does not return cancelled jobs", async () => {
+  const pool = new JobPool({ maxConcurrency: 1 });
+  const sig = signal();
+  const running = pool.submit(() => sig.wait());
+  const { token, cancel } = createCancellation();
+  const kept = () => "kept";
+  const dropped = [pool.submit(kept)];
+  const cancelled = pool.submit(() => "cancelled", token);
+  dropped.push(pool.submit(kept));
+  const expired = pool.submit(() => "expired", 1);
+  await assertRejects(() => expired, CancellationError);
+  cancel();
+  await assertRejects(() => cancelled, CancellationError);
+
+  assertEquals(pool.shutdownNow(), [kept, kept]);
+  for (const promise of dropped) {
+    await assertRejects(() => promise, ShutdownError);
+  }
+  sig.notify();
+  await running;
+  await pool.onShutdown();
+});
+
+Deno.test("JobPool cancelling a running job does not free its slot or disturb the queue", async () => {
+  const pool = new JobPool({ maxConcurrency: 1, maxQueueLength: 1 });
+  const sig = signal();
+  const { token, cancel } = createCancellation();
+  const running = pool.submit(() => sig.wait(), token);
+  let ran = false;
+  const queued = pool.submit(() => { ran = true; });
+  cancel();
+  await assertRejects(() => running, CancellationError);
+  assert(pool.isFull);
+  assert(!ran);
+  sig.notify();
+  await queued;
+  assert(ran);
+});

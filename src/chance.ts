@@ -17,13 +17,16 @@ export const chance = Object.freeze({
   },
 
   string(length) {
+    const bytes = new Uint8Array(length);
     let result = "";
-    const randomArray = globalThis.crypto.getRandomValues(
-      new Uint8Array(length),
-    );
-    for (let i = 0; i < length; i++) {
-      const randomIndex = randomArray[i] % charset.length;
-      result += charset.charAt(randomIndex);
+    while (result.length < bytes.length) {
+      crypto.getRandomValues(bytes);
+      for (const byte of bytes) {
+        // draw again instead of favouring the first characters
+        if (byte < unbiased_limit && result.length < bytes.length) {
+          result += charset[byte % charset.length];
+        }
+      }
     }
 
     return result;
@@ -38,7 +41,8 @@ export const chance = Object.freeze({
   random(useBufferCache?: boolean): number;
 
   /**
-   * Generates a random string of the specified length.
+   * Generates a cryptographically random string of the specified length, in which
+   * every letter and digit is equally likely.
    *
    * @param length - The length of the random string to generate.
    * @returns The randomly generated string.
@@ -48,6 +52,8 @@ export const chance = Object.freeze({
 
 const charset =
   "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+// the largest multiple of the charset length that fits a byte
+const unbiased_limit = 256 - 256 % charset.length;
 const random_divisor = Math.pow(2, 32);
 const buffer = new Uint8Array(4);
 const dataView = new DataView(buffer.buffer);

@@ -6,7 +6,7 @@ import type {
 import type { FlowProcessor } from "./FlowProcessor.ts";
 import type { FlowPublisher } from "./FlowPublisher.ts";
 import type { IterableLike } from "../IterableLike.ts";
-import type { Observable } from "../_rx.types.ts";
+import type { Observable, ObservableInput } from "../_rx.types.ts";
 
 import {
   CancellationIterableOptions,
@@ -76,7 +76,7 @@ export type Flowable = {
    * @returns A flow publisher that emits values from the observable.
    */
   fromObservable<T>(
-    observable: Observable<T>,
+    observable: ObservableInput<T>,
     options?: FromOptions<T>,
   ): FlowPublisher<T>;
 
@@ -157,7 +157,7 @@ export const Flowable = Object.freeze({
     return createFlowPublisher(generator);
   },
   fromObservable<T>(
-    observable: Observable<T>,
+    observable: ObservableInput<T>,
     options?: FromOptions<T>,
   ): FlowPublisher<T> {
     return Flowable.of(fromObservable<T>(observable, options));

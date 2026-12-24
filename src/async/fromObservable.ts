@@ -1,6 +1,10 @@
 import type { BufferStrategyOptions } from "../buffer/BufferLike.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
-import type { Observable } from "./_rx.types.ts";
+import type {
+  ObservableInput,
+  Unsubscribable,
+  Unsubscribe,
+} from "./_rx.types.ts";
 import { Done } from "../done.ts";
 import { cancellableIterable } from "../cancellation/cancellableIterable.ts";
 import { closeIterator } from "./closeIterator.ts";
@@ -15,7 +19,9 @@ import { Promises } from "./Promises.ts";
  * thrown after them. Cancelling, disposing or leaving the loop drops them.
  *
  * @template T - The type of values emitted by the Observable.
- * @param {Observable<T>} observable - The Observable to convert.
+ * @param {ObservableInput<T>} observable - The Observable to convert. Its `subscribe`
+ * returns a function that unsubscribes, or an object with an `unsubscribe` method
+ * as in RxJS.
  * @param {Object} [options] - Optional configuration options.
  * @param {BufferStrategyOptions<T>} [options.bufferStrategy] - The buffer strategy options.
  * @param {number} [options.bufferSize] - The buffer size.
@@ -23,7 +29,7 @@ import { Promises } from "./Promises.ts";
  * @returns {AsyncIterable<T> & Disposable} - The converted AsyncIterable.
  */
 export function fromObservable<T>(
-  observable: Observable<T>,
+  observable: ObservableInput<T>,
   options?: {
     bufferStrategy?: BufferStrategyOptions<T>;
     bufferSize?: number;
@@ -52,7 +58,7 @@ export function fromObservable<T>(
   // then can still be read, until iteration has stopped as well.
   let isSourceEnded = false;
   let isStopped = false;
-  let unsubscribe: (() => void) | undefined;
+  let subscription: Unsubscribe | Unsubscribable | undefined;
   let unregister: (() => void) | undefined;
   // boxed so that falsy errors still count as errors
   let failure: { error: unknown } | undefined;
@@ -61,10 +67,14 @@ export function fromObservable<T>(
   const releaseSource = () => {
     isSourceEnded = true;
     unregister?.();
-    const release = unsubscribe;
-    unsubscribe = undefined;
+    const ended = subscription;
+    subscription = undefined;
     try {
-      release?.();
+      if (typeof ended === "function") {
+        ended();
+      } else {
+        ended?.unsubscribe();
+      }
     } catch {
       // no-op
     }
@@ -112,7 +122,7 @@ export function fromObservable<T>(
   if (token?.isCancelled) {
     stop();
   } else {
-    unsubscribe = observable.subscribe(subscriber);
+    subscription = observable.subscribe(subscriber);
     if (isSourceEnded) {
       releaseSource(); // it ended before it could be unsubscribed from
     } else {

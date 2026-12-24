@@ -8,6 +8,7 @@ import { fromObservable } from "./fromObservable.ts";
 import { createObservable } from "./createObservable.ts";
 import { WaitGroup } from "./WaitGroup.ts";
 import { Subscriber } from "./_rx.types.ts";
+import { Flowable } from "./flowable/Flowable.ts";
 
 Deno.test("fromObservable test", async () => {
   const queue = new AsyncQueue<number>();
@@ -282,4 +283,62 @@ Deno.test("fromObservable can be disposed with items still buffered", async () =
   it[Symbol.dispose]();
   assertEquals(source.unsubscribed, 1);
   assertEquals(await Array.fromAsync(it), []);
+});
+
+Deno.test("fromObservable accepts a subscription object with unsubscribe()", async () => {
+  const create = () => {
+    const state = { unsubscribed: 0 };
+    const source = {
+      subscribe(sub: Subscriber<number>) {
+        sub.next?.(1);
+        sub.next?.(2);
+        return {
+          unsubscribe() {
+            assert(this !== undefined); // called as a method
+            state.unsubscribed++;
+          },
+        };
+      },
+    };
+    return { state, source };
+  };
+
+  const left = create();
+  for await (const value of fromObservable(left.source)) {
+    assertEquals(value, 1);
+    break;
+  }
+  assertEquals(left.state.unsubscribed, 1);
+
+  const disposed = create();
+  fromObservable(disposed.source)[Symbol.dispose]();
+  assertEquals(disposed.state.unsubscribed, 1);
+
+  const cancelled = create();
+  const { token, cancel } = Cancellable.create();
+  fromObservable(cancelled.source, { cancellationToken: token });
+  cancel();
+  assertEquals(cancelled.state.unsubscribed, 1);
+
+  const flowed = create();
+  for await (const value of Flowable.fromObservable(flowed.source).toIterable()) {
+    assertEquals(value, 1);
+    break;
+  }
+  assertEquals(flowed.state.unsubscribed, 1);
+});
+
+Deno.test("fromObservable unsubscribes from a subscription object that completed at once", async () => {
+  let unsubscribed = 0;
+  const items = fromObservable<number>({
+    subscribe(sub) {
+      sub.next?.(1);
+      sub.complete?.();
+      return { unsubscribe: () => { unsubscribed++; } };
+    },
+  });
+  const seen = [];
+  for await (const value of items) seen.push(value);
+  assertEquals(seen, [1]);
+  assertEquals(unsubscribed, 1);
 });

@@ -309,3 +309,16 @@ Deno.test("ImmutableSet is not changed by reusing its builder", () => {
   assertEquals([...third], [2]);
   assertEquals(builder.size, 2);
 });
+
+Deno.test("forEach passes the set and honours thisArg", () => {
+  const collection = ImmutableSet.of(["a"]);
+  const self = {};
+  const calls: unknown[][] = [];
+  const record = function (this: unknown, ...args: unknown[]) {
+    calls.push([this, ...args]);
+  };
+  collection.forEach(record, self);
+  assertEquals(calls.length, 1);
+  const expected = [self, "a", "a", collection];
+  assertEquals(calls[0].map((value, i) => value === expected[i]), [true, true, true, true]);
+});

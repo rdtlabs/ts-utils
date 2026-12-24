@@ -127,3 +127,32 @@ Deno.test("Secret encrypts the data as it was when called", async () => {
     new Uint8Array([1, 2, 3]),
   );
 });
+
+Deno.test("Secret.generateKey picks every character equally often", () => {
+  const { getRandomValues } = crypto;
+  // Generates a key from the same random byte everywhere, and from 61 ("9") if it has to draw again
+  const generateFrom = (byte: number) => {
+    let calls = 0;
+    crypto.getRandomValues =
+      ((bytes: Uint8Array) => bytes.fill(calls++ === 0 ? byte : 61)) as typeof getRandomValues;
+    try {
+      return Secret.generateKey();
+    } finally {
+      crypto.getRandomValues = getRandomValues;
+    }
+  };
+
+  const counts: Record<string, number> = {};
+  for (let byte = 0; byte < 248; byte++) {
+    const key = generateFrom(byte);
+    assertEquals(key, key[0].repeat(32));
+    counts[key[0]] = (counts[key[0]] ?? 0) + 1;
+  }
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  assertEquals(counts, Object.fromEntries([...alphabet].map((char) => [char, 4])));
+
+  // 256 is not a multiple of 62, so the last 8 values must be drawn again
+  for (let byte = 248; byte < 256; byte++) {
+    assertEquals(generateFrom(byte), "9".repeat(32));
+  }
+});

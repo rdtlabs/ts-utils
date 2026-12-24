@@ -1,6 +1,5 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { executors } from "./executors.ts";
-import { monitor } from "./Monitor.ts";
 import { signal } from "./Signal.ts";
 import { delay } from "./delay.ts";
 import { chance } from "../chance.ts";
@@ -19,60 +18,46 @@ Deno.test("executor immediate test", () => {
 
 Deno.test("executor sequential test", async () => {
   const executor = executors.sequential();
-  const c = monitor();
-
-  let counter = -1;
-
-  for (let i = 0; i < 10; i++) {
-    const index = i;
-    const increment = () => {
-      counter++;
-      c.pulseOne();
-    };
-
-    executor.execute(async () => {
+  const order: number[] = [];
+  const runs = Array.from({ length: 10 }, (_, index) => {
+    const record = () => { order.push(index); };
+    return executor.execute(async () => {
       if (index % 3 === 0) {
-        await executors.task.execute(increment);
+        await executors.task.execute(record);
       } else {
-        increment();
+        record();
       }
     });
-  }
+  });
 
-  for (let i = 0; i < 10; i++) {
-    await c.wait();
-    assertEquals(counter, i);
+  for (const [index, run] of runs.entries()) {
+    await run;
+    assertEquals(order[index], index);
   }
+  assertEquals(order, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 });
 
 Deno.test("executor task/micro/seqential", async () => {
   const executor = executors.sequential();
-  const c = monitor();
-
-  let counter = -1;
-
-  for (let i = 0; i < 10; i++) {
-    const index = i;
-    const increment = () => {
-      counter++;
-      c.pulseOne();
-    };
-
-    executor.execute(async () => {
+  const order: number[] = [];
+  const runs = Array.from({ length: 10 }, (_, index) => {
+    const record = () => { order.push(index); };
+    return executor.execute(async () => {
       if (index % 3 === 0) {
-        await executors.task.execute(increment);
+        await executors.task.execute(record);
       } else if (index % 3 === 1) {
-        await executors.micro.execute(increment);
+        await executors.micro.execute(record);
       } else {
-        increment();
+        record();
       }
     });
-  }
+  });
 
-  for (let i = 0; i < 10; i++) {
-    await c.wait();
-    assertEquals(counter, i);
+  for (const [index, run] of runs.entries()) {
+    await run;
+    assertEquals(order[index], index);
   }
+  assertEquals(order, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
 });
 
 Deno.test("executor concurrent", async () => {
