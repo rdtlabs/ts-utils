@@ -103,6 +103,7 @@ async function* cancellableIterable<T>(
     close(); // at once, so that a waiting read cannot take an item any more
   });
 
+  let read = () => it.next();
   try {
     while (true) {
       // check before reading, so that no item is taken and then dropped
@@ -112,7 +113,7 @@ async function* cancellableIterable<T>(
 
       const result = await new Promise<IteratorResult<T>>((resolve, reject) => {
         interrupt = reject;
-        it.next().then(resolve, (e) => {
+        read().then(resolve, (e) => {
           sourceFinished = true;
           reject(e);
         });
@@ -123,7 +124,17 @@ async function* cancellableIterable<T>(
         return;
       }
 
-      yield result.value;
+      read = () => it.next();
+      try {
+        yield result.value;
+      } catch (e) {
+        // offer the consumer's error to the source, as yield* would
+        const { throw: rethrow } = it;
+        if (!rethrow) {
+          throw e;
+        }
+        read = () => rethrow.call(it, e);
+      }
     }
   } finally {
     unregister();

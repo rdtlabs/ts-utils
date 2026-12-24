@@ -101,6 +101,19 @@ export type Flowable = {
     type: K,
     options?: EventOptions<WindowEventMap[K]>,
   ): FlowPublisher<WindowEventMap[K]>;
+
+  /**
+   * Creates a flow publisher that emits the events of the given target.
+   * @param target The target to listen on.
+   * @param type The type of the event.
+   * @param options Additional options for creating the flow publisher.
+   * @returns A flow publisher that emits values from the event.
+   */
+  fromEvent<T extends Event>(
+    target: EventTarget,
+    type: string,
+    options?: EventOptions<T>,
+  ): FlowPublisher<T>;
 };
 
 /**
@@ -132,11 +145,13 @@ export const Flowable = Object.freeze({
     return createFlowPublisher<T>(() => toAsyncIterable<T>(it));
   },
   concat<T>(...sources: FlowPublisher<T>[]): FlowPublisher<T> {
-    return createFlowPublisher<T>(async function* () {
-      for (const source of sources) {
-        yield* source.toIterable();
-      }
-    });
+    return createFlowPublisher<T>(() =>
+      withdrawable(async function* (token) {
+        for (const source of sources) {
+          yield* source.toIterable(token);
+        }
+      })
+    );
   },
   fromGenerator<T>(generator: () => AsyncGenerator<T>): FlowPublisher<T> {
     return createFlowPublisher(generator);
@@ -151,7 +166,9 @@ export const Flowable = Object.freeze({
     // deno-lint-ignore no-explicit-any
     ...args: any[]
   ): FlowPublisher<T> {
-    return Flowable.of(fromEvent(args[0], args[1]));
+    return Flowable.of(
+      (fromEvent as (...args: unknown[]) => AsyncIterable<T>)(...args),
+    );
   },
 }) as Flowable;
 
@@ -178,8 +195,8 @@ function createFlowPublisher<T>(
     chunk: (size) => next(connectable.chunk(size)),
     pipe: (connectable) => {
       return Flowable.of(
-        connectable.toIterable(
-          flowable.toIterable(),
+        withdrawable((token) =>
+          connectable.toIterable(flowable.toIterable(token))
         ),
       );
     },
@@ -347,6 +364,40 @@ function iterateWithPipelines<S, T = S>(
     Pipeable.toIterable<S, T>(source, ...pipeables),
     resolved,
   );
+}
+
+/**
+ * Lets `return()` interrupt a read that is still waiting, which a generator
+ * alone would hold back until the read completes. The token given to `create`
+ * is cancelled in that case and has to reach the sources.
+ */
+function withdrawable<T>(
+  create: (token: CancellationToken) => AsyncGenerator<T>,
+): AsyncGenerator<T> {
+  const { token, cancel } = createCancellation();
+  const it = create(token);
+  let waiting = 0;
+  const track = async (read: Promise<IteratorResult<T>>) => {
+    waiting++;
+    try {
+      return await read;
+    } finally {
+      waiting--;
+    }
+  };
+
+  const iterator = {
+    [Symbol.asyncIterator]: () => iterator,
+    next: () => track(it.next()),
+    throw: (e: unknown) => track(it.throw(e)),
+    return: (value: unknown) => {
+      if (waiting > 0) {
+        cancel();
+      }
+      return it.return(value);
+    },
+  } as AsyncGenerator<T>;
+  return iterator;
 }
 
 /**

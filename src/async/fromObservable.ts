@@ -3,11 +3,16 @@ import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import type { Observable } from "./_rx.types.ts";
 import { Done } from "../done.ts";
 import { cancellableIterable } from "../cancellation/cancellableIterable.ts";
+import { closeIterator } from "./closeIterator.ts";
 import { asyncQueue } from "./queue/asyncQueue.ts";
 import { Promises } from "./Promises.ts";
 
 /**
  * Converts an Observable into an AsyncIterable.
+ *
+ * The observable is subscribed to at once, not when iteration starts. Items
+ * that are buffered when it completes or fails are still delivered; an error is
+ * thrown after them. Cancelling, disposing or leaving the loop drops them.
  *
  * @template T - The type of values emitted by the Observable.
  * @param {Observable<T>} observable - The Observable to convert.
@@ -36,51 +41,58 @@ export function fromObservable<T>(
     };
   }
 
-  const disposables = new Array<() => void>();
+  const token = options?.cancellationToken;
   const buffer = asyncQueue<T>({
     bufferSize: options?.bufferSize ?? Infinity,
     bufferStrategy: options?.bufferStrategy,
   });
+  const items = cancellableIterable(buffer, token);
 
-  disposables.push(() => buffer[Symbol.dispose]());
-
-  // deno-lint-ignore no-explicit-any
-  let returnValue: any;
+  // The source ends when it completes, fails or is released. Items buffered by
+  // then can still be read, until iteration has stopped as well.
+  let isSourceEnded = false;
+  let isStopped = false;
+  let unsubscribe: (() => void) | undefined;
+  let unregister: (() => void) | undefined;
   // boxed so that falsy errors still count as errors
-  let thrown: { error: unknown } | undefined;
+  let failure: { error: unknown } | undefined;
+  let returnValue: unknown;
 
-  const isDone = () => returnValue || thrown;
+  const releaseSource = () => {
+    isSourceEnded = true;
+    unregister?.();
+    const release = unsubscribe;
+    unsubscribe = undefined;
+    try {
+      release?.();
+    } catch {
+      // no-op
+    }
+  };
 
-  // deno-lint-ignore no-explicit-any
-  const dispose = (v?: any, failure?: { error: unknown }) => {
-    if (isDone()) {
+  const endSource = (cause?: { error: unknown }) => {
+    if (isSourceEnded) {
       return;
     }
+    failure = cause;
+    releaseSource();
+    buffer.setReadOnly();
+  };
 
-    thrown = failure;
-    if (!thrown) {
-      returnValue = {
-        done: true,
-        value: v,
-      };
+  const stop = (value?: unknown) => {
+    if (isStopped) {
+      return;
     }
-
-    for (let i = disposables.length - 1; i >= 0; i--) {
-      try {
-        disposables[i]();
-      } catch {
-        // no-op
-      }
-    }
-
-    disposables.length = 0;
-
-    buffer.close();
+    isStopped = true;
+    returnValue = value;
+    releaseSource();
+    buffer.close(); // drops unread items
+    closeIterator(items);
   };
 
   const subscriber = {
     next: (value: T) => {
-      if (isDone()) {
+      if (isSourceEnded) {
         return;
       }
       try {
@@ -90,61 +102,55 @@ export function fromObservable<T>(
       }
     },
     error: (e: unknown) => {
-      dispose(undefined, { error: e ?? new Error("Observable error") });
+      endSource({ error: e ?? new Error("Observable error") });
     },
     complete: () => {
-      dispose();
+      endSource();
     },
   };
 
-  disposables.push(observable.subscribe(subscriber));
-
-  const cancellable = cancellableIterable(
-    buffer,
-    options?.cancellationToken,
-  );
+  if (token?.isCancelled) {
+    stop();
+  } else {
+    unsubscribe = observable.subscribe(subscriber);
+    if (isSourceEnded) {
+      releaseSource(); // it ended before it could be unsubscribed from
+    } else {
+      unregister = token?.register(() => stop());
+    }
+  }
 
   return Object.seal(
     {
-      [Symbol.dispose]: () => dispose(Done),
+      [Symbol.dispose]: () => stop(Done),
       [Symbol.asyncIterator]: () => {
-        const it = cancellable[Symbol.asyncIterator]();
         return {
           next: async () => {
-            if (isDone()) {
-              if (thrown) {
-                throw thrown.error;
-              }
-              return returnValue;
-            }
-
-            try {
-              const tpl = await it.next();
-              if (tpl.done) {
-                // no-op if the source failed while this read was waiting
-                dispose(tpl.value);
-                if (thrown) {
-                  throw thrown.error;
+            if (!isStopped) {
+              try {
+                const result = await items.next();
+                if (!result.done) {
+                  return result;
                 }
-                return returnValue;
+              } catch (e) {
+                failure ??= { error: e };
               }
-
-              return tpl;
-            } catch (e) {
-              dispose(undefined, { error: e });
-              throw e;
+              stop();
             }
+
+            if (failure) {
+              throw failure.error;
+            }
+            return { done: true, value: returnValue };
           },
           throw: (e) => {
-            dispose(undefined, { error: e });
+            failure ??= { error: e };
+            stop();
             return Promises.reject(e);
           },
-          // deno-lint-ignore no-explicit-any
-          return: (value: any) => {
-            dispose(value);
-
-            // returnValue is unset if the source has already failed
-            return Promise.resolve(returnValue ?? { done: true, value });
+          return: (value: unknown) => {
+            stop(value);
+            return Promise.resolve({ done: true, value });
           },
         };
       },

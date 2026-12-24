@@ -41,3 +41,20 @@ test("numeric timeout cancels a pending operation", async () => {
     CancellationError,
   );
 });
+
+test("fromEvent listens on a target", async () => {
+  const { fromEvent } = await load("./async");
+  const target = new EventTarget();
+  const events = fromEvent(target, "ping", { once: true });
+  target.dispatchEvent(new Event("ping"));
+  const seen = [];
+  for await (const event of events) {
+    seen.push(event.type);
+  }
+  assert.deepEqual(seen, ["ping"]);
+});
+
+test("fromEvent asks for a target where there is no global one", async () => {
+  const { fromEvent } = await load("./async");
+  assert.throws(() => fromEvent("ping"), /pass a target/);
+});

@@ -256,6 +256,10 @@ const waitingReads: Record<string, (q: AsyncQueue<string>, t: CancellationToken)
   },
   "Flowable without stages": (q, t) => Flowable.of(q).toArray(t),
   "Flowable with stages": (q, t) => Flowable.of(q).filter(() => true).map((s) => s).chunk(2).toArray(t),
+  "Flowable.concat": (q, t) => Flowable.concat(Flowable.of(q).map((s) => s)).toArray(t),
+  "Flowable.pipe": (q, t) => Flowable.of(q).map((s) => s).pipe(Flowable.of<string>().map((s) => s)).toArray(t),
+  "nested concat and pipe": (q, t) =>
+    Flowable.concat(Flowable.concat(Flowable.of(q)).pipe(Flowable.of<string>())).toArray(t),
 };
 
 for (const [name, read] of Object.entries(waitingReads)) {
@@ -269,7 +273,117 @@ for (const [name, read] of Object.entries(waitingReads)) {
     await reading;
     assertEquals(queue.tryDequeue(), { value: "A", ok: true });
   });
+
+  Deno.test(`cancelling keeps items enqueued just before: ${name}`, async () => {
+    const queue = new AsyncQueue<string>();
+    const controller = Cancellable.create();
+    const reading = read(queue, controller.token).catch(() => {});
+    await tick();
+    queue.enqueue("A");
+    queue.enqueue("B");
+    controller.cancel();
+    assertEquals(queue.size, 2);
+    await reading;
+    assertEquals(queue.tryDequeue(), { value: "A", ok: true });
+    assertEquals(queue.tryDequeue(), { value: "B", ok: true });
+  });
 }
+
+Deno.test("an item is never lost however soon the cancel follows it", async () => {
+  for (let microtasks = 0; microtasks < 12; microtasks++) {
+    const queue = new AsyncQueue<string>();
+    const controller = Cancellable.create();
+    const seen: string[] = [];
+    const reading = (async () => {
+      for await (const s of Cancellable.iterable(queue, controller.token)) {
+        seen.push(s);
+      }
+    })();
+    await tick();
+    queue.enqueue("A");
+    for (let i = 0; i < microtasks; i++) {
+      await undefined;
+    }
+    controller.cancel();
+    await reading;
+    const left = queue.tryDequeue();
+    assertEquals([...seen, ...(left.ok ? [left.value] : [])], ["A"], `${microtasks}`);
+  }
+});
+
+Deno.test("an item given back goes to the next waiting reader", async () => {
+  const queue = new AsyncQueue<string>();
+  const dequeued: string[] = [];
+  queue.on("dequeue", (s) => dequeued.push(s));
+  const it = queue[Symbol.asyncIterator]();
+  const withdrawn = it.next();
+  const waiting = queue.dequeue();
+  queue.enqueue("A");
+  it.return!();
+  assertEquals(await withdrawn, { value: undefined, done: true });
+  assertEquals(await waiting, "A");
+  await tick();
+  assertEquals(dequeued, ["A"]);
+});
+
+Deno.test("closing the queue does not take back items already handed over", async () => {
+  const queue = new AsyncQueue<string>();
+  const dequeued: string[] = [];
+  queue.on("dequeue", (s) => dequeued.push(s));
+  queue.enqueue("A");
+  queue.setReadOnly();
+  const it = queue[Symbol.asyncIterator]();
+  const reads = [it.next(), it.next()]; // the second one closes the queue
+  it.return!();
+  assertEquals(await Promise.all(reads), [
+    { value: "A", done: false },
+    { value: undefined, done: true },
+  ]);
+  await tick();
+  assertEquals(dequeued, ["A"]);
+});
+
+Deno.test("breaking out of concat and pipe waits for the source to close", async () => {
+  const slowToClose = (state: { closed: boolean }) =>
+    Flowable.fromGenerator(async function* () {
+      try {
+        yield 1;
+        yield 2;
+      } finally {
+        await tick(5);
+        state.closed = true;
+      }
+    });
+  for (
+    const wrap of [
+      (f: ReturnType<typeof slowToClose>) => Flowable.concat(f),
+      (f: ReturnType<typeof slowToClose>) => f.pipe(Flowable.of<number>()),
+    ]
+  ) {
+    const state = { closed: false };
+    for await (const _ of wrap(slowToClose(state)).toIterable()) {
+      break;
+    }
+    assert(state.closed);
+  }
+});
+
+Deno.test("later errors still reach resumeOnError through concat and pipe", async () => {
+  const oddOnly = (n: number) => {
+    if (n % 2 === 0) {
+      throw new Error("even");
+    }
+    return n;
+  };
+  const source = () => Flowable.of([1, 2, 3]).resumeOnError();
+  for (const token of [undefined, Cancellable.create().token]) {
+    assertEquals(await Flowable.concat(source()).map(oddOnly).toArray(token), [1, 3]);
+    assertEquals(
+      await source().pipe(Flowable.of<number>().map(oddOnly)).toArray(token),
+      [1, 3],
+    );
+  }
+});
 
 Deno.test("unsubscribing withdraws a waiting read", async () => {
   const observables = {

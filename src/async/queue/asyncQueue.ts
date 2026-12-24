@@ -89,6 +89,11 @@ export function asyncQueue<T>(
 
   const _buffer = _getBufferFromOptions<T>(options);
   const _listeners = new Listeners<T>();
+  // Items given back by an iterator that was closed; read before the buffer.
+  // They may exceed the buffer size, as they had already left the buffer.
+  const _returned: T[] = [];
+  // Results given to an iterator's reader, which has not run yet
+  const _handedOver = new Map<IteratorYieldResult<T>, CancellationToken>();
   let _onClose: Deferred<void> | undefined;
   let _state = STATE_READ_WRITE;
 
@@ -120,15 +125,43 @@ export function asyncQueue<T>(
     }
   }
 
+  function _read(): T {
+    return _returned.length > 0 ? _returned.shift()! : _buffer.read()!;
+  }
+
+  function _confirm(result: IteratorResult<T>): void {
+    if (_handedOver.delete(result as IteratorYieldResult<T>)) {
+      _listeners.notifyDequeue(result.value);
+    }
+  }
+
+  /** Takes back the items whose reader has not run yet. */
+  function _takeBack(reader: CancellationToken): void {
+    const items: T[] = [];
+    for (const [result, owner] of _handedOver) {
+      if (owner === reader) {
+        _handedOver.delete(result);
+        items.push(result.value);
+        // the promise has already resolved with this object
+        Object.assign(result, { done: true, value: undefined });
+      }
+    }
+
+    _returned.unshift(...items);
+    while (_returned.length > 0 && _dequeueAwaiters.notifyOne(_returned[0])) {
+      _returned.shift();
+    }
+  }
+
   const queue = {
     get isClosed(): boolean {
       return _state === STATE_CLOSED;
     },
     get size(): number {
-      return _buffer.size;
+      return _returned.length + _buffer.size;
     },
     get isEmpty(): boolean {
-      return _buffer.isEmpty;
+      return _returned.length === 0 && _buffer.isEmpty;
     },
     get isFull(): boolean {
       return _buffer.isFull;
@@ -156,6 +189,9 @@ export function asyncQueue<T>(
         _onClose?.resolve();
       }
 
+      // a closed queue cannot take items back
+      [..._handedOver.keys()].forEach(_confirm);
+      _returned.length = 0;
       _buffer.clear();
       _listeners.clear();
 
@@ -187,7 +223,7 @@ export function asyncQueue<T>(
 
       _state = STATE_READ_ONLY;
 
-      if (_buffer.isEmpty) {
+      if (queue.isEmpty) {
         this.close(); // if the buffer is empty, close the queue
       } else {
         _listeners.clearEnqueueListeners();
@@ -220,13 +256,14 @@ export function asyncQueue<T>(
       }
 
       if (!queue.isEmpty) {
-        return _listeners.notifyDequeue(_buffer.read()!);
+        return _listeners.notifyDequeue(_read());
       }
 
       if (_state === STATE_READ_WRITE) {
-        return await _dequeueAwaiters
-          .create(cancellationToken)
-          .then((item) => _listeners.notifyDequeue(item));
+        const item = await new Promise<T>((resolve, reject) =>
+          _dequeueAwaiters.add(resolve, reject, cancellationToken)
+        );
+        return _listeners.notifyDequeue(item);
       }
 
       this.close();
@@ -238,7 +275,7 @@ export function asyncQueue<T>(
     tryDequeue(): MaybeResult<T> {
       if (!queue.isEmpty) {
         return {
-          value: _listeners.notifyDequeue(_buffer.read()!),
+          value: _listeners.notifyDequeue(_read()),
           ok: true,
         };
       }
@@ -258,18 +295,39 @@ export function asyncQueue<T>(
       // it may have other readers.
       const reads = createCancellation();
       return {
-        next: async () => {
-          try {
-            return { value: await queue.dequeue(reads.token), done: false };
-          } catch (e) {
-            if (e instanceof QueueClosedError || reads.token.isCancelled) {
-              return { done: true, value: undefined };
+        next: () => {
+          const read = new Promise<IteratorResult<T>>((resolve, reject) => {
+            const finish = () => resolve({ done: true, value: undefined });
+            const handOver = (value: T) => {
+              const result = { done: false as const, value };
+              _handedOver.set(result, reads.token);
+              resolve(result);
+            };
+
+            if (queue.isClosed || reads.token.isCancelled) {
+              finish();
+            } else if (!queue.isEmpty) {
+              handOver(_read());
+            } else if (_state === STATE_READ_WRITE) {
+              _dequeueAwaiters.add(handOver, (e) => {
+                if (e instanceof QueueClosedError || reads.token.isCancelled) {
+                  finish();
+                } else {
+                  reject(e);
+                }
+              }, reads.token);
+            } else {
+              queue.close();
+              finish();
             }
-            throw e;
-          }
+          });
+          // attached first, so it runs right before the reader does
+          read.then(_confirm, () => {});
+          return read;
         },
         return: (value) => {
           reads.cancel();
+          _takeBack(reads.token);
           return Promise.resolve({ done: true, value });
         },
       };
@@ -320,33 +378,33 @@ class Awaiters<T> {
   #queue = createQueue<Awaiter<T>>();
   #cancelledCount = 0;
 
-  create(
+  add(
+    resolve: (item: T) => void,
+    reject: (reason: unknown) => void,
     cancellationToken?: CancellationToken,
-  ): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      const awaiter: Awaiter<T> = { resolve, reject, isCancelled: false };
-      this.#queue.enqueue(awaiter);
+  ): void {
+    const awaiter: Awaiter<T> = { resolve, reject, isCancelled: false };
+    this.#queue.enqueue(awaiter);
 
-      if (!cancellationToken || cancellationToken.state === "none") {
-        return;
-      }
+    if (!cancellationToken || cancellationToken.state === "none") {
+      return;
+    }
 
-      const unregister = cancellationToken.register((token) => {
-        awaiter.isCancelled = true;
-        this.#cancelledCount++;
-        this.#compact();
-        reject(token.reason ?? new CancellationError(token));
-      });
-
-      awaiter.resolve = (item) => {
-        unregister();
-        resolve(item);
-      };
-      awaiter.reject = (reason) => {
-        unregister();
-        reject(reason);
-      };
+    const unregister = cancellationToken.register((token) => {
+      awaiter.isCancelled = true;
+      this.#cancelledCount++;
+      this.#compact();
+      reject(token.reason ?? new CancellationError(token));
     });
+
+    awaiter.resolve = (item) => {
+      unregister();
+      resolve(item);
+    };
+    awaiter.reject = (reason) => {
+      unregister();
+      reject(reason);
+    };
   }
 
   rejectAll(err?: ErrorLike): void {

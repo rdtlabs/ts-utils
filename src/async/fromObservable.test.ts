@@ -1,4 +1,5 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import { Cancellable } from "../cancellation/Cancellable.ts";
 import { fromAsyncIterable } from "./fromAsyncIterable.ts";
 import { AsyncQueue } from "./queue/types.ts";
 import { cancellableIterable } from "../cancellation/cancellableIterable.ts";
@@ -183,3 +184,102 @@ for (const error of [new Error("boom"), ""]) {
     assertEquals(await it.return!(), { done: true, value: undefined });
   });
 }
+
+/** An observable driven by the test, which records how often it was released. */
+function manualSource<T>(onSubscribe?: (s: Required<Subscriber<T>>) => void) {
+  const source = {
+    subscriber: undefined as unknown as Required<Subscriber<T>>,
+    subscribed: 0,
+    unsubscribed: 0,
+    subscribe(s: Subscriber<T>) {
+      source.subscribed++;
+      source.subscriber = s as Required<Subscriber<T>>;
+      onSubscribe?.(source.subscriber);
+      return () => {
+        source.unsubscribed++;
+      };
+    },
+  };
+  return source;
+}
+
+const emitThreeAndComplete = (s: Required<Subscriber<number>>) => {
+  [1, 2, 3].forEach((n) => s.next(n));
+  s.complete();
+};
+
+Deno.test("fromObservable delivers buffered items after a synchronous completion", async () => {
+  const source = manualSource(emitThreeAndComplete);
+  assertEquals(await Array.fromAsync(fromObservable(source)), [1, 2, 3]);
+  assertEquals(source.unsubscribed, 1);
+});
+
+Deno.test("fromObservable delivers buffered items to a slow reader", async () => {
+  const source = manualSource<number>();
+  setTimeout(() => emitThreeAndComplete(source.subscriber), 0);
+  const seen: number[] = [];
+  for await (const value of fromObservable(source)) {
+    seen.push(value);
+    await new Promise((r) => setTimeout(r, 1));
+  }
+  assertEquals(seen, [1, 2, 3]);
+  assertEquals(source.unsubscribed, 1);
+});
+
+Deno.test("fromObservable delivers buffered items before the source error", async () => {
+  const error = new Error("boom");
+  const source = manualSource<number>((s) => {
+    s.next(1);
+    s.error(error);
+    s.next(2); // ignored
+  });
+  const it = fromObservable(source)[Symbol.asyncIterator]();
+  assertEquals(await it.next(), { value: 1, done: false });
+  assertEquals(await it.next().catch((e) => e), error);
+  assertEquals(source.unsubscribed, 1);
+});
+
+Deno.test("fromObservable unsubscribes when cancelled while nobody is reading", () => {
+  const source = manualSource<number>();
+  const controller = Cancellable.create();
+  fromObservable(source, { cancellationToken: controller.token });
+  assertEquals(source.unsubscribed, 0);
+  controller.cancel();
+  assertEquals(source.unsubscribed, 1);
+});
+
+Deno.test("fromObservable does not subscribe when already cancelled", async () => {
+  const source = manualSource<number>();
+  const it = fromObservable(source, { cancellationToken: Cancellable.cancelled() });
+  assertEquals(await Array.fromAsync(it), []);
+  assertEquals(source.subscribed, 0);
+});
+
+Deno.test("fromObservable leaves no abort listener once iteration ends", async () => {
+  const { token } = Cancellable.create();
+  const signal = token.toAbortSignal();
+  let count = 0;
+  const add = signal.addEventListener.bind(signal);
+  const remove = signal.removeEventListener.bind(signal);
+  // deno-lint-ignore no-explicit-any
+  signal.addEventListener = (...args: any) => (count++, (add as any)(...args));
+  // deno-lint-ignore no-explicit-any
+  signal.removeEventListener = (...args: any) => (count--, (remove as any)(...args));
+
+  const source = manualSource<number>((s) => s.next(1));
+  for await (const _ of fromObservable(source, { cancellationToken: token })) {
+    assert(count > 0);
+    break;
+  }
+  assertEquals(source.unsubscribed, 1);
+  await new Promise((r) => setTimeout(r, 0));
+  assertEquals(count, 0);
+});
+
+Deno.test("fromObservable can be disposed with items still buffered", async () => {
+  const source = manualSource<number>((s) => s.next(1));
+  const it = fromObservable(source);
+  it[Symbol.dispose]();
+  assertEquals(source.unsubscribed, 1);
+  assertEquals(await Array.fromAsync(it), []);
+});
