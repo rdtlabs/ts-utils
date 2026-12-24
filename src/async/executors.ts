@@ -37,38 +37,45 @@ export const executors = Object.freeze({
     };
   },
 
-  sequential: () => {
-    let lastPromise: Promise<unknown> = Promise.resolve();
-    return {
-      execute: (callable, deadline) => {
-        // Create the new task promise
-        const taskPromise = new Promise((resolve, reject) => {
-          // Chain after the last promise, but use then/catch instead of finally
-          // to properly handle both success and failure cases
-          lastPromise = lastPromise.then(
-            () => __invoke(callable, resolve, reject, deadline),
-            () => __invoke(callable, resolve, reject, deadline),
-          );
-        });
-
-        // Update lastPromise to the current task so it completes before the next one
-        // This prevents the chain from growing indefinitely
-        lastPromise = taskPromise.catch(() => {
-          // Swallow errors here since they're already handled in taskPromise
-          // This prevents unhandled rejection warnings
-        });
-
-        return taskPromise;
-      },
-    } as Executor;
-  },
+  sequential: () => executors.sequentialize(executors.immediate),
 
   sequentialize: (executor) => {
-    const sequential = executors.sequential();
+    let lastTurn: Promise<void> = Promise.resolve();
+
+    const enqueue = <T>(
+      callable: Callable<T | PromiseLike<T>>,
+      deadline?: CancellationInput,
+    ) =>
+      new Promise<T>((resolve, reject) => {
+        lastTurn = lastTurn.then(async () => {
+          let running: Promise<T> | undefined;
+          try {
+            resolve(
+              await executors.invokeOn(
+                () => running = Promise.resolve(callable()),
+                executor,
+                deadline,
+              ),
+            );
+          } catch (error) {
+            reject(Errors.resolve(error));
+          }
+          // After a cancellation the callable may still be running
+          await Promise.allSettled([running]);
+        });
+      });
+
     return {
       execute: (callable, deadline) => {
-        return sequential.execute(
-          () => executor.execute(callable, deadline),
+        // Milliseconds count from the start of the turn. Anything else can
+        // expire while waiting for it.
+        if (typeof deadline === "number" && deadline > 0) {
+          return enqueue(callable, deadline);
+        }
+
+        return withCancellation(
+          deadline,
+          (token) => Promises.cancellable(enqueue(callable, token), token),
         );
       },
     };
@@ -137,11 +144,15 @@ export const executors = Object.freeze({
   ) => ConcurrentExecutor;
 
   /**
+   * A task starts once the previous one has finished, even if that one was cancelled
+   * in the meantime. A task that never finishes therefore blocks all later ones.
+   * A deadline in milliseconds counts from the moment the task's turn comes.
    * @returns An executor that executes tasks sequentially.
    */
   sequential: () => Executor;
 
   /**
+   * Like `sequential`, but runs each task on the given executor.
    * @returns An executor that executes tasks sequentially using the given executor.
    */
   sequentialize: (executor: Executor) => Executor;
@@ -163,6 +174,7 @@ export const executors = Object.freeze({
   readonly micro: Executor;
 
   /**
+   * Runs the callable, unless the cancellation input is already cancelled or expired.
    * @returns A promise that resolves with the result of the callable or rejects with an error.
    */
   invoke: <T>(
@@ -171,6 +183,7 @@ export const executors = Object.freeze({
   ) => Promise<T>;
 
   /**
+   * Runs the callable on the executor, unless the cancellation input is already cancelled or expired.
    * @returns A promise that resolves with the result of the callable or rejects with an error.
    */
   invokeOn: <T>(
@@ -187,19 +200,7 @@ const __invoke = <T = void>(
   cancellationInput?: CancellationInput,
 ): void => {
   try {
-    const result = callable();
-    // Only wrap in Promise.resolve if result is not already a Promise
-    // This avoids an extra microtask tick
-    const promise = result instanceof Promise
-      ? result
-      : Promise.resolve(result);
-
-    // Handle the promise resolution - no need to return since we're using callbacks
-    withCancellation(
-      cancellationInput,
-      (token) => Promises.cancellable(promise, token),
-    ).then(resolve, (error) => {
-      // Use second parameter of then() instead of catch() to avoid creating another microtask
+    executors.invoke(callable, cancellationInput).then(resolve, (error) => {
       reject(Errors.resolve(error));
     });
   } catch (error) {
@@ -212,10 +213,17 @@ function __invokeOn<T>(
   executor: Executor,
   deadline?: CancellationInput,
 ): Promise<T> {
-  // Execute the callable on the executor and return its promise directly
-  // The executor.execute() already handles the promise resolution/rejection
-  return withCancellation(
-    deadline,
-    (token) => executor.execute(() => executors.invoke(callable, token), token),
-  );
+  return withCancellation(deadline, (token) => {
+    if (token.isCancelled) {
+      return Promise.reject(token.reason);
+    }
+
+    // The executor gets the callable itself, not a cancellable wrapper, so that
+    // it knows when the callable has really finished. It may ignore the token.
+    const result = executor.execute(() => {
+      token.throwIfCancelled();
+      return callable();
+    }, token);
+    return Promises.cancellable(result, token);
+  });
 }

@@ -5,12 +5,13 @@ import { cancellationTimeout } from "./cancellationTimeout.ts";
 
 /**
  * Represents an input for cancellation, which can be either a TimeoutInput or a CancellationToken.
+ * A timeout of `0`, a negative number or a time in the past acts like a token that is already cancelled.
  */
 export type CancellationInput = TimeoutInput | CancellationToken;
 
 /**
  * Provides a utility function to convert a CancellationInput into a CancellationToken.
- * @param input The CancellationInput to convert.
+ * @param input The CancellationInput to convert. Without one, the token is never cancelled.
  * @returns The corresponding CancellationToken.
  */
 export const CancellationInput: {
@@ -21,7 +22,9 @@ export const CancellationInput: {
       return input;
     }
 
-    return input ? cancellationTimeout(input) : __never;
+    return input === undefined || input === null
+      ? __never
+      : cancellationTimeout(input);
   },
 };
 

@@ -62,11 +62,13 @@ export const Cancellable = Object.freeze({
     cancellation?: CancellationInput,
   ) => {
     try {
-      const promise = Promise.resolve(callable());
-      return withCancellation(
-        cancellation,
-        (token) => Promises.cancellable(promise, token),
-      );
+      return withCancellation(cancellation, (token) => {
+        if (token.isCancelled) {
+          return Promise.reject(token.reason);
+        }
+
+        return Promises.cancellable(Promise.resolve(callable()), token);
+      });
     } catch (error) {
       return Promises.reject(error);
     }
@@ -105,6 +107,7 @@ export interface Cancellable {
 
   /**
    * Creates a cancellation token that will be cancelled after the specified timeout.
+   * It is cancelled from the start if the timeout is `0`, negative or in the past.
    * @param timeoutInput The timeout value or options for the cancellation token.
    * @returns The cancellation token.
    */
@@ -206,6 +209,7 @@ export interface Cancellable {
 
   /**
    * Invokes the provided callable function or promise with the specified cancellation input.
+   * The callable does not run if the token is already cancelled or the timeout has already expired.
    * @param callable The callable function or promise to invoke.
    * @param cancellation The cancellation input to associate with the invocation.
    * @returns A promise that resolves or rejects with the value of the invocation.

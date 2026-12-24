@@ -31,7 +31,8 @@ export function cancellationTimeout(date: Date): CancellationToken & Disposable;
 export function cancellationTimeout(deadline: Deadline): CancellationToken & Disposable; // deno-fmt-ignore
 
 /**
- * Creates a cancellation token with a timeout.
+ * Creates a cancellation token with a timeout. The token is cancelled from the start
+ * if the timeout has already expired: `0`, a negative number or a time in the past.
  *
  * @param timeoutInput - The timeout duration or options.
  * @returns A cancellation token that can be cancelled or disposed.
@@ -48,7 +49,12 @@ export function cancellationTimeout(timeoutInput: TimeoutInput): CancellationTok
     },
   });
 
-  const stopTimer = startTimer(() => abortController.abort(), derivedTimeout);
+  let stopTimer = () => {};
+  if (derivedTimeout <= 0) {
+    abortController.abort();
+  } else {
+    stopTimer = startTimer(() => abortController.abort(), derivedTimeout);
+  }
 
   return cancellation as CancellationToken & Disposable;
 }

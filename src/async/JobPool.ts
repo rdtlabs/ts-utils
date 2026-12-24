@@ -1,12 +1,11 @@
 import type { Callable } from "../types.ts";
 import { WorkerPool } from "./workerpool/WorkerPool.ts";
 import { deferred } from "./Deferred.ts";
-import type { CancellationToken } from "../cancellation/CancellationToken.ts";
-import { Promises } from "./Promises.ts";
 import {
   type CancellationInput,
   withCancellation,
 } from "../cancellation/cancellationInput.ts";
+import { ShutdownError } from "../errors/error.types.ts";
 
 /**
  * Represents a job that can be executed asynchronously.
@@ -19,8 +18,13 @@ export type Job<T> = Callable<PromiseLike<T> | T>;
 export interface JobPool {
   /**
    * Submits a job to the pool for execution.
+   *
+   * Cancelling rejects the returned promise at once. A queued job then never runs,
+   * but a running job cannot be interrupted and keeps its slot until it finishes.
+   * A job that never finishes therefore keeps its slot forever.
    * @param job The job to be executed.
    * @param cancellation An optional CancellationInput to cancel the job.
+   * A timeout counts from submission, so it includes the time spent in the queue.
    * @returns A promise that resolves to the result of the job execution.
    */
   submit<T = void>(job: Job<T>, cancellation?: CancellationInput): Promise<T>;
@@ -33,13 +37,16 @@ export interface JobPool {
 
   /**
    * Returns a promise that resolves when the shutdown process is complete.
-   * This includes the completion of all pending jobs.
+   * This includes the completion of all running and pending jobs, and of cancelled
+   * jobs that are still running.
    * @returns A promise that resolves when the shutdown process is complete.
    */
   onShutdown(): Promise<void>;
 
   /**
-   * Immediately shuts down the job pool and returns a list of pending jobs.
+   * Shuts down the job pool and returns a list of pending jobs, which will not run.
+   * The promises returned for them reject with a ShutdownError. Jobs that are
+   * already running continue; `onShutdown()` waits for them.
    * @returns An array of pending jobs that were not executed.
    */
   shutdownNow(): Job<unknown>[];
@@ -60,7 +67,7 @@ export interface JobPool {
   readonly isFull: boolean;
 
   /**
-   * Disposes the job pool and releases any resources associated with it.
+   * Disposes the job pool, which is the same as calling `shutdownNow()`.
    */
   [Symbol.dispose](): void;
 }
@@ -97,10 +104,13 @@ export function jobPool(options?: {
   const jobPool = {
     onShutdown: () => pool.onShutdown(),
     shutdown: () => pool.shutdown(),
-    // deno-lint-ignore no-explicit-any
-    shutdownNow: () => pool.shutdownNow().map((task) => (task as any).job),
+    shutdownNow: () => {
+      const dropped = pool.shutdownNow() as PendingJob[];
+      dropped.forEach((pending) => pending.drop());
+      return dropped.map((pending) => pending.job);
+    },
     [Symbol.dispose]: () => {
-      pool.shutdownNow();
+      jobPool.shutdownNow();
     },
     get isShutdownInitiated() {
       return pool.isShutdownInitiated;
@@ -111,46 +121,55 @@ export function jobPool(options?: {
     get isFull() {
       return pool.isFull;
     },
-    submit: <T>(job: Job<T>, cancellationInput?: CancellationInput) => {
-      return withCancellation(cancellationInput, (cancellation) => {
+    submit: <T>(
+      job: Job<T>,
+      cancellationInput?: CancellationInput,
+    ): Promise<T> => {
+      const promise = withCancellation(cancellationInput, (cancellation) => {
         if (cancellation.isCancelled) {
           return Promise.reject(cancellation.reason);
         }
 
-        const controller = deferred<T>();
-        const wrapped = wrap(job, cancellation);
-        pool.submit(
-          Object.assign(
-            async () => {
-              try {
-                controller.resolve(await wrapped());
-              } catch (error) {
-                controller.reject(error);
-              }
-            },
-            { job },
-          ),
-        );
-        return controller.promise;
+        const result = deferred<T>(cancellation);
+        const run = async () => {
+          if (cancellation.isCancelled) {
+            return;
+          }
+
+          try {
+            result.resolve(await job());
+          } catch (error) {
+            result.reject(error);
+          }
+        };
+
+        const drop = () => {
+          result.reject(new ShutdownError("Job dropped, pool was shut down"));
+          // Whoever shuts the pool down gets the dropped jobs, so a caller that
+          // ignores this promise should not cause an unhandled rejection
+          promise.catch(() => {});
+        };
+
+        try {
+          pool.submit(Object.assign(run, { job, drop }));
+        } catch (error) {
+          // The error is thrown to the caller, who never sees this promise
+          result.promise.catch(() => {});
+          result.reject(error);
+          throw error;
+        }
+
+        return result.promise;
       });
+
+      return promise;
     },
   };
 
   return jobPool;
 }
 
-function wrap<T>(
-  job: Job<T>,
-  cancellation: CancellationToken,
-): Job<T> {
-  if (cancellation.state === "none") {
-    return job;
-  }
-
-  return () => {
-    return Promises.cancellable(
-      async () => await job(),
-      cancellation,
-    );
-  };
-}
+type PendingJob = (() => Promise<void>) & {
+  job: Job<unknown>;
+  drop: () => void;
+};

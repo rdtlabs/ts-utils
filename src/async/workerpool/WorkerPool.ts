@@ -60,7 +60,8 @@ export interface WorkerPool {
   onShutdown(): Promise<void>;
 
   /**
-   * Shuts down the worker pool immediately and returns any pending tasks.
+   * Shuts down the worker pool and returns any pending tasks, which will not run.
+   * Tasks that are already running continue; `onShutdown()` waits for them.
    * @returns An array of pending tasks that were not executed.
    */
   shutdownNow(): Task[];
@@ -111,16 +112,10 @@ export function workerPool(options?: WorkerPoolOptions): WorkerPool {
   let state: PoolState = STATE_RUNNING;
   let activeCount = 0;
 
-  function completeShutdown(): void {
-    if (state !== STATE_SHUTDOWN) {
-      state = STATE_SHUTDOWN;
-      shutdownDeferred.resolve();
-    }
-  }
-
   function tryCompleteShutdown(): void {
     if (state === STATE_SHUTTING_DOWN && activeCount === 0 && queue.isEmpty) {
-      completeShutdown();
+      state = STATE_SHUTDOWN;
+      shutdownDeferred.resolve();
     }
   }
 
@@ -188,7 +183,8 @@ export function workerPool(options?: WorkerPoolOptions): WorkerPool {
       }
 
       const remaining = queue.toArray();
-      completeShutdown();
+      state = STATE_SHUTTING_DOWN;
+      tryCompleteShutdown();
 
       return remaining;
     },

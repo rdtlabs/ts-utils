@@ -178,3 +178,20 @@ Deno.test("WorkerPool isFull test no max", async () => {
   assert(!pool.isFull);
   assert(pool.isShutdown);
 });
+
+Deno.test("WorkerPool shutdownNow waits for running tasks", async () => {
+  const pool = workerPool({ maxConcurrency: 1 });
+  let finished = false;
+  pool.submit(async () => {
+    await delay(10);
+    finished = true;
+  });
+  pool.submit(() => {});
+
+  assert(pool.shutdownNow().length === 1);
+  assert(pool.isShutdownInitiated);
+  assert(!pool.isShutdown);
+  await pool.onShutdown();
+  assert(finished);
+  assert(pool.isShutdown);
+});

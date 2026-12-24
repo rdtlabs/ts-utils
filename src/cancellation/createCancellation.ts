@@ -31,6 +31,12 @@ export function createCancellation(): CancellationController {
         return Promise.resolve();
       }
 
+      const millis = TimeoutInput.deriveTimeout(timeoutMillis);
+      if (millis <= 0) {
+        controller.cancel(reason);
+        return Promise.resolve();
+      }
+
       return new Promise((resolve) => {
         const stopTimer = startTimer(() => {
           try {
@@ -39,7 +45,7 @@ export function createCancellation(): CancellationController {
             resolve();
             unregister();
           }
-        }, TimeoutInput.deriveTimeout(timeoutMillis));
+        }, millis);
 
         const unregister = controller.token.register(() => {
           stopTimer();

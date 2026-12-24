@@ -1,4 +1,10 @@
-import { assert, assertEquals, assertRejects, assertStrictEquals } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertRejects,
+  assertStrictEquals,
+  assertThrows,
+} from "@std/assert";
 import { executors } from "../async/executors.ts";
 import { Flowable } from "../async/flowable/Flowable.ts";
 import { delay } from "../async/delay.ts";
@@ -6,8 +12,12 @@ import { fromAsyncIterable } from "../async/fromAsyncIterable.ts";
 import { jobPool } from "../async/JobPool.ts";
 import { Promises } from "../async/Promises.ts";
 import { AsyncQueue } from "../async/queue/types.ts";
+import { mutex } from "../async/Mutex.ts";
 import { semaphore } from "../async/Semaphore.ts";
 import { signal } from "../async/Signal.ts";
+import { waitGroup } from "../async/WaitGroup.ts";
+import { Deadline } from "../deadline.ts";
+import type { TimeoutInput } from "../types.ts";
 import { Cancellable } from "./Cancellable.ts";
 import { CancellationError } from "./CancellationError.ts";
 import type { CancellationToken } from "./CancellationToken.ts";
@@ -449,4 +459,99 @@ Deno.test("cancelled dequeues do not disturb the order of waiting ones", async (
     queue.enqueue(i);
   }
   assertEquals(await Promise.all(kept), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+});
+
+const expiredTimeouts: Record<string, () => TimeoutInput> = {
+  "0": () => 0,
+  "-0": () => -0,
+  "a negative number": () => -1,
+  "a past date": () => new Date(Date.now() - 1000),
+  "an expired deadline": () => Deadline.EXPIRED,
+};
+
+for (const [name, timeout] of Object.entries(expiredTimeouts)) {
+  Deno.test(`a timeout token is cancelled from the start: ${name}`, () => {
+    const token = Cancellable.timeout(timeout());
+    assert(token.isCancelled);
+    assertEquals(token.state, "cancelled");
+    assert(token.reason instanceof CancellationError);
+    token[Symbol.dispose]();
+  });
+
+  Deno.test(`cancelAfter cancels at once: ${name}`, async () => {
+    for (const parent of [undefined, Cancellable.create().token]) {
+      const controller = Cancellable.from(parent);
+      const reason = new Error("why");
+      const done = controller.cancelAfter(timeout(), reason);
+      assert(controller.token.isCancelled);
+      assertStrictEquals(controller.token.reason?.cause, reason);
+      await done;
+    }
+  });
+
+  Deno.test(`callables do not run with an expired timeout: ${name}`, async () => {
+    let ran = false;
+    const callable = () => {
+      ran = true;
+    };
+    await assertRejects(() => Cancellable.invoke(callable, timeout()), CancellationError);
+    await assertRejects(() => jobPool().submit(callable, timeout()), CancellationError);
+    assert(!ran);
+  });
+
+  Deno.test(`waits only succeed if they need not wait: ${name}`, async () => {
+    const sem = semaphore(1);
+    await sem.wait(timeout());
+    assertEquals(sem.permits(), 0);
+    await assertRejects(() => sem.wait(timeout()), CancellationError);
+    assertEquals(sem.waiters(), 0);
+    sem.release();
+    assertEquals(sem.permits(), 1);
+
+    const lock = mutex();
+    await lock.wait(timeout());
+    assert(lock.isLocked);
+    await assertRejects(() => lock.wait(timeout()), CancellationError);
+
+    await signal(true).wait(timeout());
+    await assertRejects(() => signal().wait(timeout()), CancellationError);
+
+    await waitGroup().wait(timeout());
+    await assertRejects(() => waitGroup(1).wait(timeout()), CancellationError);
+  });
+}
+
+Deno.test("Cancellable.invoke does not run the callable when already cancelled", async () => {
+  let ran = false;
+  await assertRejects(
+    () => Cancellable.invoke(() => { ran = true; }, Cancellable.cancelled()),
+    CancellationError,
+  );
+  assert(!ran);
+});
+
+Deno.test("Infinity and no timeout never expire", async () => {
+  for (const timeout of [undefined, Infinity]) {
+    const sig = signal();
+    const waiting = sig.wait(timeout);
+    await tick(5);
+    sig.notify();
+    await waiting;
+    assertEquals(await Cancellable.invoke(() => 1, timeout), 1);
+    assertEquals(await jobPool().submit(() => 1, timeout), 1);
+  }
+});
+
+Deno.test("a timeout that is not a number is an error", async () => {
+  for (const timeout of [NaN, new Date(NaN)]) {
+    assertThrows(() => Cancellable.timeout(timeout), TypeError, "Invalid timeout");
+    assertThrows(() => signal().wait(timeout), TypeError, "Invalid timeout");
+    let ran = false;
+    await assertRejects(
+      () => Cancellable.invoke(() => { ran = true; }, timeout),
+      TypeError,
+      "Invalid timeout",
+    );
+    assert(!ran);
+  }
 });

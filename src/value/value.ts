@@ -1,9 +1,9 @@
 // =============================================================================
-// Value Object runtime — brand symbol, guards, and (future) factory
+// Value Object runtime — brands, guards, and factories
 //
-// The runtime brand symbol is a module-scoped const. It is NEVER exported.
-// No other file can import it, so no dev can accidentally brand an object
-// or spoof the brand. All external access goes through the exported guards.
+// Brands are kept in a module-scoped WeakMap, not on the objects, so that they
+// can be neither copied, forged nor inherited. All external access goes through
+// the exported guards.
 // =============================================================================
 
 import type {
@@ -16,11 +16,7 @@ import type {
 import { ImmutableMap } from "../collections/ImmutableMap.ts";
 import { ImmutableSet } from "../collections/ImmutableSet.ts";
 
-// -----------------------------------------------------------------------------
-// Private brand symbol — closure-scoped, unreachable from outside this module
-// -----------------------------------------------------------------------------
-
-const _brand: unique symbol = Symbol("ValueObject");
+const brands = new WeakMap<object, ValueObjectKind>();
 
 // -----------------------------------------------------------------------------
 // Exported guards
@@ -28,13 +24,13 @@ const _brand: unique symbol = Symbol("ValueObject");
 
 /** Returns true if the object is a branded value object (flat or composite). */
 export function isValueObject(obj: unknown): obj is AnyValueObject {
-  const kind = tryReadBrand(obj);
+  const kind = readBrand(obj);
   return kind === "flat" || kind === "composite";
 }
 
 /** Returns true if the object is any branded value type (including map/set). */
 export function isBrandedValue(obj: unknown): obj is AnyBrandedValue {
-  return hasBrand(obj);
+  return readBrand(obj) !== undefined;
 }
 
 /** Returns the brand kind of a branded value, or undefined if not branded. */
@@ -44,12 +40,12 @@ export function getValueKind(obj: object): ValueObjectKind | undefined {
 
 /** Returns true if the object is a flat (primitive-only) value object. */
 export function isFlatValueObject(obj: unknown): boolean {
-  return tryReadBrand(obj) === "flat";
+  return readBrand(obj) === "flat";
 }
 
 /** Returns true if the object is a composite value object. */
 export function isCompositeValueObject(obj: unknown): boolean {
-  return tryReadBrand(obj) === "composite";
+  return readBrand(obj) === "composite";
 }
 
 // -----------------------------------------------------------------------------
@@ -69,37 +65,42 @@ import type {
 /**
  * Creates an immutable, branded flat ValueObject from the given properties.
  * All properties must be primitives or readonly arrays of primitives.
- * The returned object is deeply frozen and branded.
+ * The returned object is a deeply frozen, branded copy; `props` is left alone.
+ *
+ * Dates are copied too, but JavaScript cannot freeze the time inside a Date, so
+ * do not call its setters. Store a timestamp or ISO string if that is a concern.
+ * @throws {TypeError} If `props` is not a plain object or has an invalid property.
  */
 export function createValueObject<T extends ValidFlatProps<T>>(
   props: T,
 ): ValueObject<T> {
-  const obj = { ...props } as Record<string, unknown>;
-  deepFreezeValues(obj);
-  applyBrand(obj, "flat");
-  Object.freeze(obj);
-  return obj as unknown as ValueObject<T>;
+  return copyProps(props, "flat", copyFlatProp) as ValueObject<T>;
 }
 
 /**
  * Creates an immutable, branded CompositeValueObject from the given properties.
  * Properties can be primitives, flat ValueObjects (auto-materialized if plain),
- * ValueMaps, ValueSets, or readonly arrays thereof.
- * Already-branded nested objects are short-circuited (not re-frozen).
+ * ValueMaps, ValueSets (auto-materialized from maps and sets), or readonly
+ * arrays of primitives and flat ValueObjects.
+ * The returned object is a deeply frozen copy; `props` is left alone. Nested
+ * values that are already branded are used as they are. For Dates, see
+ * {@linkcode createValueObject}.
+ * @throws {TypeError} If `props` is not a plain object or has an invalid property.
  */
 export function createCompositeValueObject<T extends ValidCompositeProps<T>>(
   props: T,
 ): CompositeValueObject<T> {
-  const obj = { ...props } as Record<string, unknown>;
-  validateAndFreezeCompositeProps(obj);
-  applyBrand(obj, "composite");
-  Object.freeze(obj);
-  return obj as unknown as CompositeValueObject<T>;
+  return copyProps(
+    props,
+    "composite",
+    copyCompositeProp,
+  ) as CompositeValueObject<T>;
 }
 
 /**
  * Creates an immutable, branded ValueMap from an iterable of entries.
  * Values that are plain objects are auto-materialized as flat ValueObjects.
+ * Date keys are copied, and are looked up by their time.
  */
 export function createValueMap<
   K extends ValuePrimitive,
@@ -107,30 +108,43 @@ export function createValueMap<
 >(
   entries: Iterable<[K, V]>,
 ): ValueMap<K, V> {
-  if (entries instanceof ImmutableMap) {
-    entries.forEach((v) => {
-      if (typeof v === "object" && v !== null && !hasBrand(v)) {
-        materializeNestedValueObject(v as Record<string, unknown>);
-      }
-    });
-    applyBrand(entries, "map");
+  if (readBrand(entries) === "map") {
     return entries as unknown as ValueMap<K, V>;
   }
 
-  const map = new Map<K, V>();
-  for (const [k, v] of entries) {
-    const materialized = typeof v === "object" && v !== null && !hasBrand(v)
-      ? materializeNestedValueObject(v as Record<string, unknown>)
-      : v;
-    map.set(k, materialized as V);
+  // Maps compare Dates by identity, which would be useless for copied keys
+  const dateKeys = new Map<number, Date>();
+  const findKey = (key: unknown) =>
+    key instanceof Date ? dateKeys.get(key.getTime()) : key;
+
+  const data = new Map<unknown, unknown>();
+  for (const [key, value] of entries) {
+    if (!isPrimitiveOrDate(key)) {
+      throw new TypeError(
+        `ValueMap key must be a primitive, got: ${typeof key}`,
+      );
+    }
+    if (key instanceof Date && !dateKeys.has(key.getTime())) {
+      dateKeys.set(key.getTime(), copyDate(key));
+    }
+    data.set(findKey(key), copyItem(value, "ValueMap value"));
   }
-  applyBrand(map, "map");
-  freezeMap(map as Map<unknown, unknown>);
-  return map as unknown as ValueMap<K, V>;
+
+  const map = ImmutableMap.of(data);
+  const { get, has } = map;
+  return sealCollection(map, "map", {
+    get: (key: unknown) => get.call(map, findKey(key)),
+    has: (key: unknown) =>
+      !(key instanceof Date && !dateKeys.has(key.getTime())) &&
+      has.call(map, findKey(key)),
+    set: () => throwFrozen("ValueMap"),
+    delete: () => throwFrozen("ValueMap"),
+    clear: () => throwFrozen("ValueMap"),
+  }) as unknown as ValueMap<K, V>;
 }
 
 /**
- * Creates an immutable, branded ValueMap from an iterable of entries.
+ * Creates an immutable, branded ValueSet from an iterable of values.
  * Values that are plain objects are auto-materialized as flat ValueObjects.
  */
 export function createValueSet<
@@ -138,26 +152,20 @@ export function createValueSet<
 >(
   items: Iterable<V>,
 ): ValueSet<V> {
-  if (items instanceof ImmutableSet) {
-    items.forEach((v) => {
-      if (typeof v === "object" && v !== null && !hasBrand(v)) {
-        materializeNestedValueObject(v as Record<string, unknown>);
-      }
-    });
-    applyBrand(items, "set");
+  if (readBrand(items) === "set") {
     return items as unknown as ValueSet<V>;
   }
 
-  const set = new Set<V>();
-  for (const v of items) {
-    const materialized = typeof v === "object" && v !== null && !hasBrand(v)
-      ? materializeNestedValueObject(v as Record<string, unknown>)
-      : v;
-    set.add(materialized as V);
+  const data = new Set<unknown>();
+  for (const item of items) {
+    data.add(copyItem(item, "ValueSet value"));
   }
-  applyBrand(set, "set");
-  freezeSet(set as Set<unknown>);
-  return set as unknown as ValueSet<V>;
+
+  return sealCollection(ImmutableSet.of(data), "set", {
+    add: () => throwFrozen("ValueSet"),
+    delete: () => throwFrozen("ValueSet"),
+    clear: () => throwFrozen("ValueSet"),
+  }) as unknown as ValueSet<V>;
 }
 
 /**
@@ -186,13 +194,7 @@ export function compositeValueObjectFromJSON<
 >(
   json: string,
 ): CompositeValueObject<T> {
-  // deno-lint-ignore no-explicit-any
-  const parsed = JSON.parse(json) as any;
-  const obj = { ...parsed } as Record<string, unknown>;
-  validateAndFreezeCompositeProps(obj);
-  applyBrand(obj, "composite");
-  Object.freeze(obj);
-  return obj as unknown as CompositeValueObject<T>;
+  return createCompositeValueObject<T>(JSON.parse(json));
 }
 
 // -----------------------------------------------------------------------------
@@ -203,6 +205,9 @@ export function compositeValueObjectFromJSON<
  * Compares two branded value objects (or any values within the value-object
  * hierarchy) for deep structural equality. Returns `false` if either argument
  * is not a branded value type.
+ *
+ * Numbers compare as in a Map: `NaN` equals itself, and `0` equals `-0`. The
+ * order of properties, map entries and set members does not matter.
  */
 export function valueEquals(a: unknown, b: unknown): boolean {
   if (a === b) return true;
@@ -211,7 +216,7 @@ export function valueEquals(a: unknown, b: unknown): boolean {
 }
 
 function deepEquals(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
+  if (a === b || (Number.isNaN(a) && Number.isNaN(b))) return true;
   if (a === null || a === undefined || b === null || b === undefined) {
     return false;
   }
@@ -220,7 +225,7 @@ function deepEquals(a: unknown, b: unknown): boolean {
 
   // Date
   if (a instanceof Date && b instanceof Date) {
-    return a.getTime() === b.getTime();
+    return deepEquals(a.getTime(), b.getTime());
   }
   if (a instanceof Date || b instanceof Date) return false;
 
@@ -234,33 +239,20 @@ function deepEquals(a: unknown, b: unknown): boolean {
   }
   if (Array.isArray(a) || Array.isArray(b)) return false;
 
-  // Map (includes ImmutableMap which implements Iterable<[K,V]> with entries())
-  if (isMapLike(a) && isMapLike(b)) {
+  if (a instanceof ImmutableMap && b instanceof ImmutableMap) {
     if (a.size !== b.size) return false;
-    for (const [key, val] of a.entries()) {
+    for (const [key, val] of a) {
       if (!b.has(key)) return false;
       if (!deepEquals(val, b.get(key))) return false;
     }
     return true;
   }
-  if (isMapLike(a) || isMapLike(b)) return false;
+  if (a instanceof ImmutableMap || b instanceof ImmutableMap) return false;
 
-  // Set (includes ImmutableSet)
-  if (isSetLike(a) && isSetLike(b)) {
-    if (a.size !== b.size) return false;
-    for (const item of a) {
-      let found = false;
-      for (const other of b) {
-        if (deepEquals(item, other)) {
-          found = true;
-          break;
-        }
-      }
-      if (!found) return false;
-    }
-    return true;
+  if (a instanceof ImmutableSet && b instanceof ImmutableSet) {
+    return a.size === b.size && haveEqualMembers(a, b);
   }
-  if (isSetLike(a) || isSetLike(b)) return false;
+  if (a instanceof ImmutableSet || b instanceof ImmutableSet) return false;
 
   // Plain object / value object
   const keysA = Object.keys(a);
@@ -282,58 +274,59 @@ function deepEquals(a: unknown, b: unknown): boolean {
   return true;
 }
 
-function isMapLike(
-  v: unknown,
-): v is {
-  size: number;
-  entries(): Iterable<[unknown, unknown]>;
-  has(k: unknown): boolean;
-  get(k: unknown): unknown;
-} {
-  return (v instanceof Map || v instanceof ImmutableMap);
+/** Pairs each member of `a` with a different, equal member of `b`. */
+function haveEqualMembers(a: Iterable<unknown>, b: Iterable<unknown>): boolean {
+  const candidates = new Map<string, unknown[]>();
+  for (const item of b) {
+    const key = fingerprint(item);
+    const group = candidates.get(key);
+    if (group) {
+      group.push(item);
+    } else {
+      candidates.set(key, [item]);
+    }
+  }
+
+  for (const item of a) {
+    const group = candidates.get(fingerprint(item)) ?? [];
+    const index = group.findIndex((other) => deepEquals(item, other));
+    if (index === -1) return false;
+    group.splice(index, 1);
+  }
+  return true;
 }
 
-function isSetLike(
-  v: unknown,
-): v is Iterable<unknown> & { size: number } {
-  return (v instanceof Set || v instanceof ImmutableSet);
+/**
+ * Equal values have equal fingerprints. Different values may share one, so this
+ * only narrows down which members of a set need comparing.
+ */
+function fingerprint(value: unknown): string {
+  if (typeof value !== "object" || value === null) {
+    return `${typeof value}:${String(value)}`;
+  }
+  if (value instanceof Date) return `date:${value.getTime()}`;
+  if (Array.isArray(value)) return `[${value.map(fingerprint).join()}]`;
+  if (value instanceof ImmutableMap || value instanceof ImmutableSet) {
+    return `size:${value.size}`;
+  }
+
+  const props = value as Record<string, unknown>;
+  return Object.keys(props).sort()
+    .map((key) => `${key}=${fingerprint(props[key])}`).join();
 }
 
 // -----------------------------------------------------------------------------
 // Internal helpers (not exported)
 // -----------------------------------------------------------------------------
 
-function applyBrand<T extends object>(obj: T, kind: ValueObjectKind): T {
-  Object.defineProperty(obj, _brand, {
-    value: kind,
-    enumerable: false,
-    writable: false,
-    configurable: false,
-  });
-  return obj;
+function brandAndFreeze<T extends object>(obj: T, kind: ValueObjectKind): T {
+  brands.set(obj, kind);
+  return Object.freeze(obj);
 }
 
-function readBrand(obj: object): ValueObjectKind | undefined {
-  return (obj as Record<symbol, unknown>)[_brand] as
-    | ValueObjectKind
-    | undefined;
+function readBrand(obj: unknown): ValueObjectKind | undefined {
+  return brands.get(obj as object);
 }
-
-function tryReadBrand(obj: unknown): ValueObjectKind | undefined {
-  if (typeof obj === "object" && obj !== null) {
-    return (obj as Record<symbol, unknown>)[_brand] as ValueObjectKind;
-  }
-
-  return undefined;
-}
-
-function hasBrand(obj: unknown): boolean {
-  return typeof obj === "object" && obj !== null && _brand in obj;
-}
-
-// -----------------------------------------------------------------------------
-// Materialization helpers (not exported — used only by factory functions below)
-// -----------------------------------------------------------------------------
 
 function isPrimitive(value: unknown): boolean {
   if (value === null) return true;
@@ -345,154 +338,125 @@ function isPrimitiveOrDate(value: unknown): boolean {
   return isPrimitive(value) || value instanceof Date;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  // The second check also accepts plain objects from another realm
+  return proto === null || Object.getPrototypeOf(proto) === null;
+}
+
+function describe(value: unknown): string {
+  if (value === null) return "null";
+  return typeof value === "object"
+    ? value.constructor?.name ?? "object"
+    : typeof value;
+}
+
 function throwFrozen(kind: string): never {
   throw new TypeError(`Cannot modify a frozen ${kind}`);
 }
 
-/** Seals a Map so mutation methods throw, then freezes the object. */
-function freezeMap(map: Map<unknown, unknown>): void {
-  map.set = () => throwFrozen("ValueMap");
-  map.delete = () => throwFrozen("ValueMap");
-  map.clear = () => throwFrozen("ValueMap");
-  Object.freeze(map);
-}
+/**
+ * Shadows methods of an immutable collection, whose data is private and so
+ * cannot be changed through `Map.prototype` or `Set.prototype` either.
+ */
+function sealCollection<
+  T extends {
+    forEach(callback: (value: unknown, key: unknown) => void): void;
+  },
+>(
+  collection: T,
+  kind: ValueObjectKind,
+  methods: Record<string, unknown>,
+): T {
+  const { forEach } = collection;
+  methods.forEach = (callback: (...args: unknown[]) => void, self?: unknown) =>
+    forEach.call(
+      collection,
+      (value, key) => callback.call(self, value, key, collection),
+    );
 
-/** Seals a Set so mutation methods throw, then freezes the object. */
-function freezeSet(set: Set<unknown>): void {
-  set.add = () => throwFrozen("ValueSet");
-  set.delete = () => throwFrozen("ValueSet");
-  set.clear = () => throwFrozen("ValueSet");
-  Object.freeze(set);
-}
-
-function deepFreezeArray(arr: readonly unknown[]): void {
-  for (const item of arr) {
-    if (typeof item === "object" && item !== null && !Object.isFrozen(item)) {
-      Object.freeze(item);
-    }
+  for (const [name, value] of Object.entries(methods)) {
+    Object.defineProperty(collection, name, { value });
   }
-  Object.freeze(arr);
+  return brandAndFreeze(collection, kind);
 }
 
-/** Freezes nested values (arrays, dates) but NOT the top-level object itself. */
-function deepFreezeValues(obj: Record<string, unknown>): void {
-  validateFlatProps(obj);
-  for (const value of Object.values(obj)) {
-    if (Object.isFrozen(value)) {
-      continue;
-    }
+// -----------------------------------------------------------------------------
+// Copy helpers — input is validated and copied, never changed or shared
+// -----------------------------------------------------------------------------
 
-    if (Array.isArray(value)) {
-      deepFreezeArray(value);
-    }
-
-    if (value instanceof Date) {
-      Object.freeze(value);
-    }
-  }
-}
-
-function validateFlatProps(obj: Record<string, unknown>): void {
-  for (const [key, value] of Object.entries(obj)) {
-    if (value === undefined) continue;
-    if (isPrimitiveOrDate(value)) continue;
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (!isPrimitiveOrDate(item)) {
-          throw new TypeError(
-            `ValueObject property "${key}" contains a non-primitive array element: ${typeof item}`,
-          );
-        }
-      }
-      continue;
-    }
+function copyProps(
+  props: unknown,
+  kind: "flat" | "composite",
+  copyProp: (value: unknown, key: string) => unknown,
+): object {
+  if (!isPlainObject(props)) {
     throw new TypeError(
-      `ValueObject property "${key}" must be a primitive or readonly primitive array, got: ${typeof value}`,
+      `Value object must be created from a plain object, got: ${
+        describe(props)
+      }`,
     );
   }
+
+  const copy: Record<PropertyKey, unknown> = { ...props };
+  for (const key of Reflect.ownKeys(copy)) {
+    copy[key] = copyProp(copy[key], String(key));
+  }
+  return brandAndFreeze(copy, kind);
 }
 
-function materializeNestedValueObject(
-  obj: Record<string, unknown>,
-): Record<string, unknown> {
-  // Already branded — short-circuit
-  if (hasBrand(obj)) return obj;
-
-  deepFreezeValues(obj);
-  applyBrand(obj, "flat");
-  Object.freeze(obj);
-  return obj;
+function copyDate(date: Date): Date {
+  return Object.freeze(new Date(date.getTime()));
 }
 
-function validateAndFreezeCompositeProps(
-  obj: Record<string, unknown>,
-): void {
-  for (const [key, val] of Object.entries(obj)) {
-    // Use an explicit `unknown` binding to prevent TypeScript from
-    // narrowing to `never` after successive type-guard continues.
-    const value: unknown = val;
-
-    if (value === undefined || isPrimitiveOrDate(value)) continue;
-
-    // Already branded value object — short-circuit
-    if (hasBrand(value)) continue;
-
-    // Array
-    if (Array.isArray(value)) {
-      for (let i = 0; i < value.length; i++) {
-        const item: unknown = value[i];
-        if (isPrimitiveOrDate(item) || item === undefined) continue;
-        if (typeof item === "object" && item !== null) {
-          // Auto-materialize plain objects in arrays as flat value objects
-          value[i] = materializeNestedValueObject(
-            item as Record<string, unknown>,
-          );
-          continue;
-        }
+function copyFlatProp(value: unknown, key: string): unknown {
+  if (value === undefined || isPrimitive(value)) return value;
+  if (value instanceof Date) return copyDate(value);
+  if (Array.isArray(value)) {
+    return Object.freeze(Array.from(value, (item) => {
+      if (!isPrimitiveOrDate(item)) {
         throw new TypeError(
-          `CompositeValueObject property "${key}[${i}]" contains an invalid value: ${typeof item}`,
+          `ValueObject property "${key}" contains a non-primitive array element: ${
+            describe(item)
+          }`,
         );
       }
-      Object.freeze(value);
-      continue;
-    }
+      return item instanceof Date ? copyDate(item) : item;
+    }));
+  }
 
-    // Map
-    if (value instanceof Map || value instanceof ImmutableMap) {
-      for (const [mk, mv] of (value as Map<unknown, unknown>).entries()) {
-        if (!isPrimitiveOrDate(mk)) {
-          throw new TypeError(
-            `CompositeValueObject property "${key}" map key must be a primitive, got: ${typeof mk}`,
-          );
-        }
-        if (typeof mv === "object" && mv !== null && !hasBrand(mv)) {
-          // Auto-materialize unbranded map values
-          materializeNestedValueObject(mv as Record<string, unknown>);
-        }
-      }
-      continue;
-    }
+  throw new TypeError(
+    `ValueObject property "${key}" must be a primitive or readonly primitive array, got: ${
+      describe(value)
+    }`,
+  );
+}
 
-    // Set
-    if (value instanceof Set || value instanceof ImmutableSet) {
-      for (const sv of value as Set<unknown>) {
-        if (typeof sv === "object" && sv !== null && !hasBrand(sv)) {
-          materializeNestedValueObject(sv as Record<string, unknown>);
-        }
-      }
-      continue;
-    }
-
-    // Plain object — auto-materialize as flat value object
-    if (typeof value === "object") {
-      obj[key] = materializeNestedValueObject(
-        value as Record<string, unknown>,
-      );
-      continue;
-    }
-
-    throw new TypeError(
-      `CompositeValueObject property "${key}" has an invalid type: ${typeof value}`,
+function copyCompositeProp(value: unknown, key: string): unknown {
+  const label = `CompositeValueObject property "${key}"`;
+  if (Array.isArray(value)) {
+    return Object.freeze(
+      Array.from(value, (item, i) => copyItem(item, `${label}[${i}]`)),
     );
   }
+  if (readBrand(value) === undefined) {
+    if (value instanceof Map || value instanceof ImmutableMap) {
+      return createValueMap(value);
+    }
+    if (value instanceof Set || value instanceof ImmutableSet) {
+      return createValueSet(value);
+    }
+  }
+  return copyItem(value, label);
+}
+
+/** Copies a primitive, or turns a plain object into a flat value object. */
+function copyItem(value: unknown, label: string): unknown {
+  if (value === undefined || isPrimitive(value)) return value;
+  if (value instanceof Date) return copyDate(value);
+  if (readBrand(value) !== undefined) return value;
+  if (isPlainObject(value)) return copyProps(value, "flat", copyFlatProp);
+
+  throw new TypeError(`${label} has an invalid type: ${describe(value)}`);
 }

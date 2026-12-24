@@ -51,9 +51,12 @@ export function delay(
 }
 
 /**
- * Creates a promise that will complete after the specified delay.
+ * Creates a promise that will complete after the specified delay, unless the deadline
+ * is reached first. As that is known in advance, the promise then rejects at once with
+ * a `DeadlineExceededError` instead of waiting for the deadline.
  * @param delayMillis A value representing the delay in milliseconds.
  * @param deadline A value representing the deadline as a 'TimeoutInput' (number, Date, Deadline).
+ * `0`, a negative number or a time in the past has already expired. `undefined` and `Infinity` never expire.
  * @param cancellationToken An optional cancellation token that can be used to cancel the delay.
  * @returns A promise that will resolve after the specified delay.
  */
@@ -62,8 +65,8 @@ export function delayWithDeadline(
   deadline?: TimeoutInput,
   cancellationToken?: CancellationToken,
 ): Promise<void> & Disposable {
-  const timeoutMillis = TimeoutInput.maxMs(delayMillis, deadline);
-  if (timeoutMillis < 0) {
+  const remainingMillis = TimeoutInput.deriveTimeout(deadline ?? Infinity);
+  if (remainingMillis <= delayMillis && remainingMillis !== Infinity) {
     return Object.defineProperty(
       Promise.reject(new DeadlineExceededError()),
       Symbol.dispose,
@@ -73,7 +76,7 @@ export function delayWithDeadline(
     ) as Promise<void> & Disposable;
   }
 
-  return delay(timeoutMillis, cancellationToken);
+  return delay(delayMillis, cancellationToken);
 }
 
 /**

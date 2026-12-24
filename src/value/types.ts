@@ -6,7 +6,7 @@
 //
 // Branding:
 //   - Type level: phantom unique symbol (compile-time only, no JS emitted)
-//   - Runtime level: private symbol in _internal.ts (never publicly exported)
+//   - Runtime level: private WeakMap in value.ts (never publicly exported)
 // =============================================================================
 
 // -----------------------------------------------------------------------------
@@ -22,7 +22,10 @@ export type VALUE_OBJECT_BRAND = typeof VALUE_OBJECT_BRAND;
 // Primitives
 // -----------------------------------------------------------------------------
 
-/** The set of primitive types allowed in value objects. */
+/**
+ * The set of primitive types allowed in value objects. Dates are copied, but
+ * JavaScript cannot freeze the time inside a Date, so do not call its setters.
+ */
 export type ValuePrimitive = string | number | boolean | bigint | Date | null;
 
 /** Discriminant values for the value object brand. */
@@ -154,7 +157,8 @@ type ValueFacade = {
   /**
    * Creates an immutable, branded flat ValueObject from the given properties.
    * All properties must be primitives or readonly arrays of primitives.
-   * The returned object is deeply frozen and branded.
+   * The returned object is a deeply frozen, branded copy; `props` is left alone.
+   * @throws {TypeError} If `props` is not a plain object or has an invalid property.
    */
   object<T extends ValidFlatProps<T>>(
     props: T,
@@ -172,8 +176,11 @@ type ValueFacade = {
   /**
    * Creates an immutable, branded CompositeValueObject from the given properties.
    * Properties can be primitives, flat ValueObjects (auto-materialized if plain),
-   * ValueMaps, ValueSets, or readonly arrays thereof.
-   * Already-branded nested objects are short-circuited (not re-frozen).
+   * ValueMaps, ValueSets (auto-materialized from maps and sets), or readonly
+   * arrays of primitives and flat ValueObjects.
+   * The returned object is a deeply frozen copy; `props` is left alone. Nested
+   * values that are already branded are used as they are.
+   * @throws {TypeError} If `props` is not a plain object or has an invalid property.
    */
   composite<T extends ValidCompositeProps<T>>(
     props: T,
@@ -192,6 +199,7 @@ type ValueFacade = {
   /**
    * Creates an immutable, branded ValueMap from an iterable of entries.
    * Values that are plain objects are auto-materialized as flat ValueObjects.
+   * Date keys are copied, and are looked up by their time.
    */
   map<
     K extends ValuePrimitive,
@@ -201,7 +209,7 @@ type ValueFacade = {
   ): ValueMap<K, V>;
 
   /**
-   * Creates an immutable, branded ValueMap from an iterable of entries.
+   * Creates an immutable, branded ValueSet from an iterable of values.
    * Values that are plain objects are auto-materialized as flat ValueObjects.
    */
   set<
@@ -228,6 +236,7 @@ type ValueFacade = {
   /**
    * Compares two branded value objects for deep structural equality.
    * Returns `false` if either argument is not a branded value type.
+   * Numbers compare as in a Map: `NaN` equals itself, and `0` equals `-0`.
    */
   equals(a: unknown, b: unknown): boolean;
 };
