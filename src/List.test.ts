@@ -117,3 +117,40 @@ Deno.test("List fromAsync test", async () => {
   assertEquals(asyncList[3], 4);
   assertEquals(asyncList[4], 5);
 });
+
+Deno.test("List operations with an empty result return an empty list", () => {
+  for (
+    const result of [
+      List.of(1, 2).filter(() => false),
+      new List<number>().map((v) => v),
+      List.of(1, 2).flatMap(() => []),
+      new List<number[]>().flat(),
+      List.of(1, 2).slice(2),
+      List.of(1, 2).splice(0, 0),
+      new List<number>().concat([]),
+    ]
+  ) {
+    assert(result instanceof List);
+    assertEquals([...result], []);
+  }
+  assertEquals([...new List(3)], [3]);
+});
+
+Deno.test("List splice without a delete count removes the rest", () => {
+  const list = List.of(1, 2, 3);
+  const removed = list.splice(1);
+  assert(removed instanceof List);
+  assertEquals([...removed], [2, 3]);
+  assertEquals([...list], [1]);
+});
+
+Deno.test("List splice inserts items", () => {
+  const list = List.of(1, 2, 3);
+  assertEquals([...list.splice(1, 1, 8, 9)], [2]);
+  assertEquals([...list], [1, 8, 9, 3]);
+});
+
+Deno.test("List subclasses are preserved by array methods", () => {
+  class SubList<T> extends List<T> {}
+  assert(new SubList(1, 2).filter(() => false) instanceof SubList);
+});

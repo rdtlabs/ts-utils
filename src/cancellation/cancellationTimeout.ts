@@ -3,8 +3,7 @@ import { __createToken } from "./_utils.ts";
 import { TimeoutInput } from "../types.ts";
 import { DisposedError } from "../DisposedError.ts";
 import type { Deadline } from "../deadline.ts";
-
-const timeoutSym: unique symbol = Symbol("Symbol.CancellationTimeout");
+import { startTimer } from "../timer.ts";
 
 /**
  * Creates a cancellation token with a timeout.
@@ -32,7 +31,8 @@ export function cancellationTimeout(date: Date): CancellationToken & Disposable;
 export function cancellationTimeout(deadline: Deadline): CancellationToken & Disposable; // deno-fmt-ignore
 
 /**
- * Creates a cancellation token with a timeout.
+ * Creates a cancellation token with a timeout. The token is cancelled from the start
+ * if the timeout has already expired: `0`, a negative number or a time in the past.
  *
  * @param timeoutInput - The timeout duration or options.
  * @returns A cancellation token that can be cancelled or disposed.
@@ -43,49 +43,18 @@ export function cancellationTimeout(timeoutInput: TimeoutInput): CancellationTok
   const derivedTimeout = TimeoutInput.deriveTimeout(timeoutInput);
   const abortController = new AbortController();
   const cancellation = __createToken(abortController.signal, {
-    [timeoutSym]: derivedTimeout,
     [Symbol.dispose]: () => {
-      clearTimeout(timerId);
-      globalThis.removeEventListener(
-        "beforeunload", sysShutdown
-      );
+      stopTimer();
       abortController.abort(new DisposedError());
-    }
+    },
   });
 
-  const sysShutdown = () => {
-    try {
-      clearTimeout(timerId);
-      if (!abortController.signal.aborted) {
-        abortController.abort("beforeunload event. shutting down cancellation timer");
-      }
-    } catch (error) {
-      console.warn(error);
-    }
+  let stopTimer = () => {};
+  if (derivedTimeout <= 0) {
+    abortController.abort();
+  } else {
+    stopTimer = startTimer(() => abortController.abort(), derivedTimeout);
   }
 
-  const timerId = setTimeout(() => {
-    globalThis.removeEventListener(
-      "beforeunload", sysShutdown
-    );
-    abortController.abort();
-  }, Math.max(0, derivedTimeout));
-
-  globalThis.addEventListener(
-    "beforeunload", sysShutdown
-  );
-
   return cancellation as CancellationToken & Disposable;
-}
-
-/**
- * Retrieves the timeout value from the given cancellation token if available.
- * @param cancellation The cancellation token.
- * @returns The timeout value, or undefined if not available.
- */
-export function getTimeout(
-  cancellation: CancellationToken,
-): number | undefined {
-  // deno-lint-ignore no-explicit-any
-  return (cancellation as any)[timeoutSym];
 }

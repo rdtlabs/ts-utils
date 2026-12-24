@@ -13,7 +13,7 @@ import {
  */
 export const Errors = Object.freeze({
   isTransient: (error: unknown): boolean => {
-    return isTransientInternal(error, 0);
+    return classify(error) === true;
   },
 
   resolve: (error: unknown, altMessage?: string): Error => {
@@ -53,6 +53,11 @@ export const Errors = Object.freeze({
 }) as {
   /**
    * Determines if the error is transient and should be retried.
+   *
+   * An explicit boolean `isTransientError` or `isRetryable` decides first. Otherwise
+   * timeouts, network failures and the HTTP statuses 408, 429, 500, 502, 503 and 504
+   * are transient, also when found in a response or in the cause of the error.
+   * Aborts and cancellations are not transient.
    * @param error The error to check.
    * @returns A boolean indicating whether the error is transient.
    */
@@ -83,90 +88,101 @@ export const Errors = Object.freeze({
   rethrow: (error: unknown, altMessage?: string) => never;
 };
 
-function isTransientInternal(err: unknown, depth: number): boolean {
+const TRANSIENT_CODES: ReadonlySet<unknown> = new Set([
+  "ECONNRESET",
+  "ECONNREFUSED",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "EPIPE",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ENETDOWN",
+  "ENETUNREACH",
+  "EHOSTDOWN",
+  "EHOSTUNREACH",
+  "ENOTCONN",
+  // Bun
+  "ConnectionRefused",
+  // undici, which implements fetch in Node
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+  "UND_ERR_SOCKET",
+]);
+
+const TRANSIENT_STATUSES: ReadonlySet<number> = new Set([
+  408,
+  429,
+  500,
+  502,
+  503,
+  504,
+]);
+
+// Each browser words a failed fetch differently, and so does Node
+const FETCH_FAILURE = /Failed to fetch|fetch failed|NetworkError|Load failed/;
+
+/** Returns undefined if the value says nothing about being transient. */
+function classify(value: unknown, depth = 0): boolean | undefined {
+  if (value === undefined || value === null || depth >= 3) {
+    return undefined;
+  }
+
+  if (typeof value !== "object") {
+    return TRANSIENT_CODES.has(value) || classifyStatus(value);
+  }
+
   // deno-lint-ignore no-explicit-any
-  let error = err as any;
-  if (depth >= 3 || error === undefined || error === null) {
-    return false;
-  }
-
-  if (typeof error === "string") {
-    if (
-      error === "ECONNRESET" ||
-      error === "ECONNREFUSED" ||
-      error === "ECONNABORTED" ||
-      error === "ETIMEDOUT" ||
-      error === "EPIPE" ||
-      error === "ENOTFOUND" ||
-      error === "EAI_AGAIN" ||
-      error === "ENETUNREACH" ||
-      error === "EHOSTUNREACH" ||
-      error === "ENOTCONN"
-    ) {
-      return true;
-    }
-    error = Number.parseInt(error, 10);
-    if (Number.isNaN(error)) {
-      return false;
-    }
-  }
-
-  if (typeof error === "number") {
-    return error === 408 ||
-      error === 429 ||
-      error === 500 ||
-      error === 502 ||
-      error === 503 ||
-      error === 504;
-  }
-
-  return __getIsTransientFromObject(error, depth);
-}
-
-// deno-lint-ignore no-explicit-any
-function __getIsTransientFromObject(error: any, depth: number): boolean {
-  if (typeof error !== "object") {
-    return false;
-  }
-
-  // Browser: TypeError from fetch API network failures
-  if (
-    error instanceof TypeError &&
-    typeof error.message === "string" &&
-    (error.message.includes("Failed to fetch") ||
-      error.message.includes("fetch failed") ||
-      error.message.includes("NetworkError"))
-  ) {
-    return true;
-  }
-
-  // Browser: DOMException for network/abort errors
-  if (
-    error.name === "NetworkError" ||
-    (error.name === "AbortError" && error instanceof DOMException)
-  ) {
-    return true;
-  }
-
+  const error = value as any;
   if (typeof error.isTransientError === "boolean") {
-    return error.isTransientError === true;
+    return error.isTransientError;
   }
 
   if (typeof error.isRetryable === "boolean") {
-    return error.isRetryable === true;
+    return error.isRetryable;
   }
 
-  if (error.code !== undefined && error.code !== null) {
-    return isTransientInternal(error.code, depth + 1);
-  }
-
-  const status = error.response?.status ?? error.request?.status;
-  if (status === undefined || status === null) {
+  // Someone chose to stop, so do not retry
+  if (error.name === "AbortError" || error.name === "CancellationError") {
     return false;
-    //logic error below
-    // probably a network error if it was during the request (e.g., no response)
-    //return error.response === undefined || error.response === null;
   }
 
-  return isTransientInternal(status, depth + 1);
+  if (error.name === "TimeoutError" || error.name === "NetworkError") {
+    return true;
+  }
+
+  if (TRANSIENT_CODES.has(error.code)) {
+    return true;
+  }
+
+  return classifyStatus(error.code) ??
+    classifyStatus(error.status) ??
+    classifyStatus(error.statusCode) ??
+    classifyStatus(error.response?.status) ??
+    classifyStatus(error.request?.status) ??
+    classify(error.cause, depth + 1) ??
+    classifyFetchFailure(error);
+}
+
+/** Returns undefined if the value is not an HTTP status. */
+function classifyStatus(value: unknown): boolean | undefined {
+  if (typeof value === "string" && /^\d{3}$/.test(value)) {
+    value = Number(value);
+  }
+
+  return typeof value === "number" && value >= 100 && value <= 599
+    ? TRANSIENT_STATUSES.has(value)
+    : undefined;
+}
+
+// deno-lint-ignore no-explicit-any
+function classifyFetchFailure(error: any): boolean | undefined {
+  if (!(error instanceof TypeError) || !FETCH_FAILURE.test(error.message)) {
+    return undefined;
+  }
+
+  // Node puts the real failure in the cause. A code that is not known to be
+  // transient, such as CERT_HAS_EXPIRED, will not go away by retrying.
+  const { cause } = error as { cause?: { code?: unknown } };
+  return typeof cause?.code !== "string";
 }

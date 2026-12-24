@@ -7,7 +7,8 @@ import type { CancellationInput } from "../cancellation/cancellationInput.ts";
 export interface Executor {
   /**
    * @param callable The task to execute.
-   * @param deadline The deadline for the task to complete.
+   * @param deadline The deadline for the task to complete. The task does not run if
+   * this has already expired or been cancelled.
    * @returns A promise that resolves with the result of the callable or rejects with an error.
    */
   execute: <T>(

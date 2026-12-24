@@ -1,4 +1,4 @@
-import { fromIterableLike } from "../async/fromIterableLike.ts";
+import { toAsyncIterable } from "../async/fromIterableLike.ts";
 import type { IterableLike } from "../async/IterableLike.ts";
 import { Promises } from "../async/Promises.ts";
 import type { Callable, ErrorLike, TimeoutInput } from "../types.ts";
@@ -14,7 +14,10 @@ import { cancelledToken } from "./cancelledToken.ts";
 import { combineTokens } from "./combineTokens.ts";
 import { createCancellation } from "./createCancellation.ts";
 import { fromCancellation } from "./fromCancellation.ts";
-import { CancellationInput } from "./cancellationInput.ts";
+import {
+  type CancellationInput,
+  withCancellation,
+} from "./cancellationInput.ts";
 import type { CancellationError } from "./CancellationError.ts";
 import type { CancellationIterableOptions } from "./CancellationIterableOptions.ts";
 import type { CancellationOptions } from "./CancellationOptions.ts";
@@ -49,7 +52,7 @@ export const Cancellable = Object.freeze({
     // deno-lint-ignore no-explicit-any
     options?: any,
   ) => {
-    return cancellableIterable(fromIterableLike(iterable), options);
+    return cancellableIterable(toAsyncIterable(iterable), options);
   },
   isToken: (cancellation: unknown): cancellation is CancellationToken => {
     return __isToken(cancellation);
@@ -59,10 +62,13 @@ export const Cancellable = Object.freeze({
     cancellation?: CancellationInput,
   ) => {
     try {
-      return Promises.cancellable(
-        Promise.resolve(callable()),
-        CancellationInput.of(cancellation),
-      );
+      return withCancellation(cancellation, (token) => {
+        if (token.isCancelled) {
+          return Promise.reject(token.reason);
+        }
+
+        return Promises.cancellable(Promise.resolve(callable()), token);
+      });
     } catch (error) {
       return Promises.reject(error);
     }
@@ -101,6 +107,7 @@ export interface Cancellable {
 
   /**
    * Creates a cancellation token that will be cancelled after the specified timeout.
+   * It is cancelled from the start if the timeout is `0`, negative or in the past.
    * @param timeoutInput The timeout value or options for the cancellation token.
    * @returns The cancellation token.
    */
@@ -202,6 +209,7 @@ export interface Cancellable {
 
   /**
    * Invokes the provided callable function or promise with the specified cancellation input.
+   * The callable does not run if the token is already cancelled or the timeout has already expired.
    * @param callable The callable function or promise to invoke.
    * @param cancellation The cancellation input to associate with the invocation.
    * @returns A promise that resolves or rejects with the value of the invocation.

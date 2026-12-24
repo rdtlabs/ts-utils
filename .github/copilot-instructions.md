@@ -7,9 +7,9 @@ TypeScript utility library for Deno, published on JSR. Provides async coordinati
 ## Module Architecture
 
 Organized as **submodules** exported via `deno.jsonc` exports map:
-- `/async` - Synchronization primitives (`Mutex`, `Semaphore`, `WaitGroup`, `Signal`, `Monitor`), task execution (`WorkerPool`, `JobPool`), reactive streams (`FlowPublisher`, `FlowProcessor`), and adapters (`fromEvent`, `fromObservable`)
+- `/async` - Synchronization primitives (`Mutex`, `Semaphore`, `WaitGroup`, `Signal`), task execution (`WorkerPool`, `JobPool`), reactive streams (`FlowPublisher`, `FlowProcessor`), and adapters (`fromEvent`, `fromObservable`)
 - `/cancellation` - C# CancellationToken pattern with `CancellationController`, integrates with `AbortSignal` via `toAbortSignal()`
-- `/buffer` - Push-to-pull adaptation with `BufferStrategy` (drop/keep latest/throw/keep all)
+- `/buffer` - Push-to-pull adaptation with `BufferStrategy` (`"drop"`, `"latest"`, `"fixed"`)
 - `/crypto` - Web Crypto API wrappers
 - `/encoding` - Base64/hex utilities
 - `/errors` - Transient error detection
@@ -28,7 +28,7 @@ Example: [src/async/flowable/FlowPublisher.ts](../src/async/flowable/FlowPublish
 ### Cancellation Token Pattern
 Modeled after C# (see [src/cancellation/CancellationToken.ts](../src/cancellation/CancellationToken.ts)):
 - Token states: `"active"`, `"cancelled"`, `"none"` (discriminated union)
-- Create via `CancellationToken.create()` returning `CancellationController`
+- Create via `Cancellable.create()` returning `CancellationController`
 - Register callbacks with `token.register()` → returns `Unregister` function
 - Use `cancellablePromise`/`cancellableIterable` to wrap operations
 - Convert to `AbortSignal` via `toAbortSignal()` for fetch/DOM APIs

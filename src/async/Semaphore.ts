@@ -37,10 +37,9 @@ export interface Semaphore extends WaitHandle {
 }
 
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
-import { deferred } from "./Deferred.ts";
 import type { WaitHandle } from "./WaitHandle.ts";
 import { CancellationError } from "../cancellation/CancellationError.ts";
-import { CancellationInput } from "../cancellation/cancellationInput.ts";
+import { withCancellation } from "../cancellation/cancellationInput.ts";
 import type { TimeoutInput } from "../types.ts";
 
 /**
@@ -75,12 +74,10 @@ export function semaphore(permits: number): Semaphore {
     _awaiters.push(resolve);
   }
 
-  function removeAwaiter(resolve?: () => void): void {
-    if (resolve) {
-      const index = _awaiters.indexOf(resolve);
-      if (index !== -1) {
-        _awaiters.splice(index, 1);
-      }
+  function removeAwaiter(resolve: () => void): void {
+    const index = _awaiters.indexOf(resolve);
+    if (index !== -1) {
+      _awaiters.splice(index, 1);
     }
   }
 
@@ -112,17 +109,18 @@ export function semaphore(permits: number): Semaphore {
         );
       }
 
-      const controller = deferred(cancellationToken);
-      addAwaiter(controller.resolve);
-
-      // Handle cancellation by removing from awaiter queue
-      // Return the same promise (not a new one from .catch())
-      return controller.promise.catch((e) => {
-        if (e instanceof CancellationError) {
-          removeAwaiter(controller.resolve);
-        }
-        // Re-throw to propagate the error to the caller
-        throw e;
+      // Settle and dequeue in the same step, so a waiter is never handed a
+      // permit after it was cancelled, or cancelled after it got a permit.
+      return new Promise<void>((resolve, reject) => {
+        const awaiter = () => {
+          unregister();
+          resolve();
+        };
+        addAwaiter(awaiter);
+        const unregister = cancellationToken.register((token) => {
+          removeAwaiter(awaiter);
+          reject(token.reason ?? new CancellationError(token));
+        });
       });
     },
     release(count = 1): void {
@@ -137,12 +135,10 @@ export function semaphore(permits: number): Semaphore {
       _permits += count - waitersToResolve;
 
       // Resolve waiters without modifying permits (already accounted for above)
-      // Use queueMicrotask to avoid deep call stacks with many waiters
-      if (waitersToResolve > 0) {
-        const resolvers = _awaiters.splice(0, waitersToResolve);
-        for (const resolve of resolvers) {
-          queueMicrotask(resolve);
-        }
+      // Resolve synchronously: deferring would let a cancel in the same tick
+      // reject a waiter that already owns a permit, losing that permit
+      for (const resolve of _awaiters.splice(0, waitersToResolve)) {
+        resolve();
       }
     },
     wait(arg?: TimeoutInput | CancellationToken): Promise<void> {
@@ -150,7 +146,7 @@ export function semaphore(permits: number): Semaphore {
         return this.acquire();
       }
 
-      return this.acquire(CancellationInput.of(arg));
+      return withCancellation(arg, (token) => this.acquire(token));
     },
   } as Semaphore;
 }

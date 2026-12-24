@@ -2,6 +2,7 @@ import { DeadlineExceededError } from "../deadline.ts";
 import { DisposedError } from "../DisposedError.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import { Errors } from "../errors/errors.ts";
+import { startTimer } from "../timer.ts";
 import { TimeoutInput } from "../types.ts";
 
 /**
@@ -16,7 +17,7 @@ export function delay(
   cancellationToken?: CancellationToken,
 ): Promise<void> & Disposable {
   let rej!: (reason: unknown) => void;
-  let id!: number;
+  let stopTimer: (() => void) | undefined;
   let unregister: (() => void) | undefined;
   const promise = new Promise<void>((resolve, reject) => {
     if (cancellationToken?.isCancelled === true) {
@@ -24,10 +25,10 @@ export function delay(
       return;
     }
 
-    id = setTimeout(() => {
+    stopTimer = startTimer(() => {
       resolve();
       unregister?.();
-    }, Math.max(0, delayMillis));
+    }, delayMillis);
 
     rej = reject;
     if (!cancellationToken || cancellationToken.state === "none") {
@@ -35,16 +36,14 @@ export function delay(
     }
 
     unregister = cancellationToken.register(() => {
-      clearTimeout(id);
+      stopTimer?.();
       reject(Errors.resolve(cancellationToken.reason));
     });
   });
 
   return Object.defineProperty(promise, Symbol.dispose, {
     value: () => {
-      if (id !== undefined) {
-        clearTimeout(id);
-      }
+      stopTimer?.();
       rej?.(new DisposedError());
       unregister?.();
     },
@@ -52,9 +51,12 @@ export function delay(
 }
 
 /**
- * Creates a promise that will complete after the specified delay.
+ * Creates a promise that will complete after the specified delay, unless the deadline
+ * is reached first. As that is known in advance, the promise then rejects at once with
+ * a `DeadlineExceededError` instead of waiting for the deadline.
  * @param delayMillis A value representing the delay in milliseconds.
  * @param deadline A value representing the deadline as a 'TimeoutInput' (number, Date, Deadline).
+ * `0`, a negative number or a time in the past has already expired. `undefined` and `Infinity` never expire.
  * @param cancellationToken An optional cancellation token that can be used to cancel the delay.
  * @returns A promise that will resolve after the specified delay.
  */
@@ -63,8 +65,8 @@ export function delayWithDeadline(
   deadline?: TimeoutInput,
   cancellationToken?: CancellationToken,
 ): Promise<void> & Disposable {
-  const timeoutMillis = TimeoutInput.maxMs(delayMillis, deadline);
-  if (timeoutMillis < 0) {
+  const remainingMillis = TimeoutInput.deriveTimeout(deadline ?? Infinity);
+  if (remainingMillis <= delayMillis && remainingMillis !== Infinity) {
     return Object.defineProperty(
       Promise.reject(new DeadlineExceededError()),
       Symbol.dispose,
@@ -74,7 +76,7 @@ export function delayWithDeadline(
     ) as Promise<void> & Disposable;
   }
 
-  return delay(timeoutMillis, cancellationToken);
+  return delay(delayMillis, cancellationToken);
 }
 
 /**

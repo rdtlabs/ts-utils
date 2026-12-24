@@ -63,8 +63,13 @@ export const base64: Base64 = Object.freeze({
    * @param {string} data - Base64 representation of data
    * @param {boolean} [urlMode] - If set to true, URL mode string will be expected
    * @returns {ArrayBuffer} - Decoded data
+   * @throws {SyntaxError} - If the data is not valid, see `validate`
    */
   toArrayBuffer: (data: string, urlMode = false): ArrayBuffer => {
+    if (!base64.validate(data, urlMode)) {
+      throw new SyntaxError("Invalid base64 string");
+    }
+
     const len = data.length;
     let bufferLength = data.length * 0.75,
       i,
@@ -143,9 +148,13 @@ export const base64: Base64 = Object.freeze({
    * @param {string} str - Base64 encoded string to be decoded
    * @param {boolean} [urlMode] - If set to true, URL mode string will be expected
    * @returns {string} - Decoded string
+   * @throws {SyntaxError} - If the string is not valid, see `validate`
    */
   fromBase64: (str: string, urlMode = false): string => {
-    return new TextDecoder().decode(base64.toArrayBuffer(str, urlMode));
+    // ignoreBOM means "do not strip a leading byte order mark"
+    return new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+      base64.toArrayBuffer(str, urlMode),
+    );
   },
 
   /**
@@ -161,7 +170,8 @@ export const base64: Base64 = Object.freeze({
   },
 
   /**
-   * Function to validate base64
+   * Function to validate base64. Padding is optional in both modes, but must be
+   * complete if present. Whitespace and characters of the other alphabet are invalid.
    * @public
    * @param {string} encoded - Base64 or Base64url encoded data
    * @param {boolean} [urlMode] - If set to true, base64url will be expected
@@ -174,15 +184,15 @@ export const base64: Base64 = Object.freeze({
       return false;
     }
 
-    // Go on validate
-    try {
-      if (urlMode) {
-        return /^[-A-Za-z0-9\-_]*$/.test(encoded);
-      } else {
-        return /^[-A-Za-z0-9+/]*={0,3}$/.test(encoded);
-      }
-    } catch (_e) {
+    const wellFormed = urlMode
+      ? /^[A-Za-z0-9\-_]*={0,2}$/
+      : /^[A-Za-z0-9+/]*={0,2}$/;
+    if (!wellFormed.test(encoded)) {
       return false;
     }
+
+    return encoded.endsWith("=")
+      ? encoded.length % 4 === 0
+      : encoded.length % 4 !== 1;
   },
 });

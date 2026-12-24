@@ -11,7 +11,8 @@ Deno.test("Task test after", async () => {
   const currentTime = Date.now();
   assertEquals("done", await Task.runAfter(async () => {
     const delta = Date.now() - currentTime;
-    assert(delta >= 10 && delta < 20);
+    // no upper limit, a busy machine may run the timer late; both clocks round
+    assert(delta >= 9, `ran after ${delta}ms`);
     return "done";
   }, 10));
 });

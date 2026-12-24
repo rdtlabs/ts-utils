@@ -1,17 +1,27 @@
 import type { BufferStrategyOptions } from "../buffer/BufferLike.ts";
-import type { ErrorLike } from "../types.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
-import type { Observable } from "./_rx.types.ts";
+import type {
+  ObservableInput,
+  Unsubscribable,
+  Unsubscribe,
+} from "./_rx.types.ts";
 import { Done } from "../done.ts";
 import { cancellableIterable } from "../cancellation/cancellableIterable.ts";
+import { closeIterator } from "./closeIterator.ts";
 import { asyncQueue } from "./queue/asyncQueue.ts";
 import { Promises } from "./Promises.ts";
 
 /**
  * Converts an Observable into an AsyncIterable.
  *
+ * The observable is subscribed to at once, not when iteration starts. Items
+ * that are buffered when it completes or fails are still delivered; an error is
+ * thrown after them. Cancelling, disposing or leaving the loop drops them.
+ *
  * @template T - The type of values emitted by the Observable.
- * @param {Observable<T>} observable - The Observable to convert.
+ * @param {ObservableInput<T>} observable - The Observable to convert. Its `subscribe`
+ * returns a function that unsubscribes, or an object with an `unsubscribe` method
+ * as in RxJS.
  * @param {Object} [options] - Optional configuration options.
  * @param {BufferStrategyOptions<T>} [options.bufferStrategy] - The buffer strategy options.
  * @param {number} [options.bufferSize] - The buffer size.
@@ -19,7 +29,7 @@ import { Promises } from "./Promises.ts";
  * @returns {AsyncIterable<T> & Disposable} - The converted AsyncIterable.
  */
 export function fromObservable<T>(
-  observable: Observable<T>,
+  observable: ObservableInput<T>,
   options?: {
     bufferStrategy?: BufferStrategyOptions<T>;
     bufferSize?: number;
@@ -37,50 +47,62 @@ export function fromObservable<T>(
     };
   }
 
-  const disposables = new Array<() => void>();
+  const token = options?.cancellationToken;
   const buffer = asyncQueue<T>({
     bufferSize: options?.bufferSize ?? Infinity,
     bufferStrategy: options?.bufferStrategy,
   });
+  const items = cancellableIterable(buffer, token);
 
-  disposables.push(() => buffer[Symbol.dispose]());
+  // The source ends when it completes, fails or is released. Items buffered by
+  // then can still be read, until iteration has stopped as well.
+  let isSourceEnded = false;
+  let isStopped = false;
+  let subscription: Unsubscribe | Unsubscribable | undefined;
+  let unregister: (() => void) | undefined;
+  // boxed so that falsy errors still count as errors
+  let failure: { error: unknown } | undefined;
+  let returnValue: unknown;
 
-  // deno-lint-ignore no-explicit-any
-  let returnValue: any;
-  let thrownError: ErrorLike | undefined;
+  const releaseSource = () => {
+    isSourceEnded = true;
+    unregister?.();
+    const ended = subscription;
+    subscription = undefined;
+    try {
+      if (typeof ended === "function") {
+        ended();
+      } else {
+        ended?.unsubscribe();
+      }
+    } catch {
+      // no-op
+    }
+  };
 
-  const isDone = () => returnValue || thrownError;
-
-  // deno-lint-ignore no-explicit-any
-  const dispose = (v?: any, e?: ErrorLike) => {
-    if (isDone()) {
+  const endSource = (cause?: { error: unknown }) => {
+    if (isSourceEnded) {
       return;
     }
+    failure = cause;
+    releaseSource();
+    buffer.setReadOnly();
+  };
 
-    thrownError = e;
-    if (!thrownError) {
-      returnValue = {
-        done: true,
-        value: v,
-      };
+  const stop = (value?: unknown) => {
+    if (isStopped) {
+      return;
     }
-
-    for (let i = disposables.length - 1; i >= 0; i--) {
-      try {
-        disposables[i]();
-      } catch {
-        // no-op
-      }
-    }
-
-    disposables.length = 0;
-
-    buffer.close();
+    isStopped = true;
+    returnValue = value;
+    releaseSource();
+    buffer.close(); // drops unread items
+    void closeIterator(items);
   };
 
   const subscriber = {
     next: (value: T) => {
-      if (isDone()) {
+      if (isSourceEnded) {
         return;
       }
       try {
@@ -90,60 +112,55 @@ export function fromObservable<T>(
       }
     },
     error: (e: unknown) => {
-      dispose(undefined, (e as ErrorLike) ?? new Error("Observable error"));
+      endSource({ error: e ?? new Error("Observable error") });
     },
     complete: () => {
-      dispose();
+      endSource();
     },
   };
 
-  disposables.push(observable.subscribe(subscriber));
-
-  const cancellable = cancellableIterable(
-    buffer,
-    options?.cancellationToken,
-  );
+  if (token?.isCancelled) {
+    stop();
+  } else {
+    subscription = observable.subscribe(subscriber);
+    if (isSourceEnded) {
+      releaseSource(); // it ended before it could be unsubscribed from
+    } else {
+      unregister = token?.register(() => stop());
+    }
+  }
 
   return Object.seal(
     {
-      [Symbol.dispose]: () => dispose(Done),
+      [Symbol.dispose]: () => stop(Done),
       [Symbol.asyncIterator]: () => {
-        const it = cancellable[Symbol.asyncIterator]();
         return {
           next: async () => {
-            if (isDone()) {
-              if (thrownError) {
-                throw thrownError;
+            if (!isStopped) {
+              try {
+                const result = await items.next();
+                if (!result.done) {
+                  return result;
+                }
+              } catch (e) {
+                failure ??= { error: e };
               }
-              return returnValue;
+              stop();
             }
 
-            try {
-              const tpl = await it.next();
-              if (tpl.done) {
-                dispose(tpl.value);
-                return returnValue;
-              }
-
-              return tpl;
-            } catch (e) {
-              dispose(undefined, e as ErrorLike);
-              throw e;
+            if (failure) {
+              throw failure.error;
             }
+            return { done: true, value: returnValue };
           },
           throw: (e) => {
-            dispose(undefined, e as ErrorLike);
+            failure ??= { error: e };
+            stop();
             return Promises.reject(e);
           },
-          // deno-lint-ignore no-explicit-any
-          return: (value: any) => {
-            if (returnValue !== undefined) {
-              return Promise.resolve(returnValue);
-            }
-
-            dispose(value);
-
-            return Promise.resolve(returnValue);
+          return: (value: unknown) => {
+            stop(value);
+            return Promise.resolve({ done: true, value });
           },
         };
       },

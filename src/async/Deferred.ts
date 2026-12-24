@@ -73,7 +73,7 @@ export const Deferred = function <T = void>(
   }
 
   let status = PENDING;
-  const controller = create<T>();
+  const controller = Promise.withResolvers<T>();
   if (cancellationToken && cancellationToken.state !== "none") {
     const unregister = cancellationToken.register((token) => {
       if (status === PENDING) {
@@ -121,26 +121,6 @@ export function deferred<T = void>(
   cancellationToken?: CancellationToken,
 ): Deferred<T> {
   return new Deferred<T>(cancellationToken);
-}
-
-function create<T>(): {
-  promise: Promise<T>;
-  resolve: Resolve<T>;
-  reject: (reason?: unknown) => void;
-} {
-  let resolve!: Resolve<T>;
-  let reject!: (reason?: unknown) => void;
-
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res as Resolve<T>;
-    reject = rej;
-  });
-
-  return {
-    promise,
-    resolve,
-    reject,
-  };
 }
 
 // utility type

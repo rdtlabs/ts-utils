@@ -79,7 +79,8 @@ export interface CancellationController {
 
   /**
    * Cancels the operation after a specified timeout, with an optional reason.
-   * @param timeoutMillis - The timeout duration in milliseconds.
+   * @param timeoutMillis - The timeout duration in milliseconds, or a Date or Deadline.
+   * Cancels at once if it is `0`, negative or in the past.
    * @param reason - The reason for the cancellation.
    * @returns A promise that resolves when the cancellation is complete.
    */

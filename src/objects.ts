@@ -1,4 +1,5 @@
 import { InvalidArgumentError } from "./errors/error.types.ts";
+import { isThenable } from "./utils.ts";
 import type { Func, Supplier } from "./types.ts";
 
 // deno-lint-ignore no-explicit-any
@@ -60,10 +61,7 @@ export const objects = Object.freeze({
   isTrue: (value) => {
     return value === true;
   },
-  isThenable: (value) => {
-    return typeof value === "object" &&
-      typeof (value as { then: unknown }).then === "function";
-  },
+  isThenable: (value) => isThenable(value),
   has: (value, prop) => {
     // deno-lint-ignore no-explicit-any
     return !!value && (value as any)[prop] !== undefined;

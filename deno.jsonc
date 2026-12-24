@@ -20,20 +20,6 @@
       "README.md"
     ],
     "exclude": [
-      "dev",
-      ".github/",
-      ".vscode/",
-      "dist/",
-      "build*",
-      "package/",
-      "tsconfig.ts",
-      ".npmignore",
-      ".gitignore",
-      ".editorconfig",
-      ".gitattributes",
-      "node_modules/",
-      "main.local.ts",
-      ".vscode/",
       "src/**/*.test.ts"
     ]
   },

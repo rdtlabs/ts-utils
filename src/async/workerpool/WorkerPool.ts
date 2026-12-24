@@ -1,23 +1,5 @@
-import { Deferred } from "../Deferred.ts";
-import { fromOptions } from "./_utils.ts";
-import { Queue } from "../../Queue.ts";
-import {
-  ArgumentNilError,
-  QueueLengthExceededError,
-  ShutdownError,
-} from "../../errors/error.types.ts";
-
-type Task = () => Promise<void> | void;
-
-/** Pool state constants for clarity */
-const STATE_RUNNING = 0;
-const STATE_SHUTTING_DOWN = 1;
-const STATE_SHUTDOWN = 2;
-
-type PoolState =
-  | typeof STATE_RUNNING
-  | typeof STATE_SHUTTING_DOWN
-  | typeof STATE_SHUTDOWN;
+import type { Task } from "./_utils.ts";
+import { createPool } from "./_createPool.ts";
 
 export type WorkerPoolOptions = {
   /** Maximum number of concurrent tasks. Defaults to 4. */
@@ -60,7 +42,8 @@ export interface WorkerPool {
   onShutdown(): Promise<void>;
 
   /**
-   * Shuts down the worker pool immediately and returns any pending tasks.
+   * Shuts down the worker pool and returns any pending tasks, which will not run.
+   * Tasks that are already running continue; `onShutdown()` waits for them.
    * @returns An array of pending tasks that were not executed.
    */
   shutdownNow(): Task[];
@@ -104,107 +87,5 @@ export const WorkerPool = function (options?: WorkerPoolOptions): {
  * @returns The worker pool object.
  */
 export function workerPool(options?: WorkerPoolOptions): WorkerPool {
-  const { maxConcurrency, maxQueueLength } = fromOptions(options);
-  const queue = new Queue<Task>();
-  const shutdownDeferred = new Deferred<void>();
-
-  let state: PoolState = STATE_RUNNING;
-  let activeCount = 0;
-
-  function completeShutdown(): void {
-    if (state !== STATE_SHUTDOWN) {
-      state = STATE_SHUTDOWN;
-      shutdownDeferred.resolve();
-    }
-  }
-
-  function tryCompleteShutdown(): void {
-    if (state === STATE_SHUTTING_DOWN && activeCount === 0 && queue.isEmpty) {
-      completeShutdown();
-    }
-  }
-
-  async function runNext(): Promise<void> {
-    while (activeCount < maxConcurrency && !queue.isEmpty) {
-      const runnable = queue.dequeue()!;
-      activeCount++;
-      try {
-        await runnable();
-      } catch (err) {
-        console.error("Runnable failed", err);
-      }
-      activeCount--;
-    }
-
-    tryCompleteShutdown();
-  }
-
-  const pool: WorkerPool = {
-    submit(runnable: Task): void {
-      if (!pool.trySubmit(runnable)) {
-        throw new QueueLengthExceededError(
-          "Worker pool max queue length reached",
-        );
-      }
-    },
-
-    trySubmit(runnable: Task): boolean {
-      if (!runnable) {
-        throw new ArgumentNilError("Runnable is null or undefined");
-      }
-
-      if (state !== STATE_RUNNING) {
-        throw new ShutdownError(
-          "Cannot submit, pool is shutdown or shutting down",
-        );
-      }
-
-      if (queue.size >= maxQueueLength) {
-        return false;
-      }
-
-      queue.enqueue(runnable);
-      runNext();
-
-      return true;
-    },
-
-    onShutdown(): Promise<void> {
-      return shutdownDeferred.promise;
-    },
-
-    shutdown(): void {
-      if (pool.isShutdownInitiated) {
-        return;
-      }
-
-      state = STATE_SHUTTING_DOWN;
-      tryCompleteShutdown();
-    },
-
-    shutdownNow(): Task[] {
-      if (pool.isShutdown) {
-        return [];
-      }
-
-      const remaining = queue.toArray();
-      completeShutdown();
-
-      return remaining;
-    },
-
-    get isShutdownInitiated(): boolean {
-      return state !== STATE_RUNNING;
-    },
-
-    get isShutdown(): boolean {
-      return state === STATE_SHUTDOWN;
-    },
-
-    get isFull(): boolean {
-      return queue.size >= maxQueueLength;
-    },
-  };
-
-  return pool;
+  return createPool(options);
 }

@@ -1,3 +1,75 @@
+export type Task = () => Promise<void> | void;
+
+type Entry = {
+  task: Task;
+  prev?: Entry | undefined;
+  next?: Entry | undefined;
+};
+
+/** A first-in-first-out queue from which any task can be removed at once. */
+export class TaskQueue {
+  #first: Entry | undefined;
+  #last: Entry | undefined;
+  #size = 0;
+
+  get size(): number {
+    return this.#size;
+  }
+
+  get isEmpty(): boolean {
+    return this.#size === 0;
+  }
+
+  /** Adds a task, and returns a function that removes it if it is still queued. */
+  add(task: Task): () => void {
+    const entry: Entry = { task, prev: this.#last };
+    if (this.#last) {
+      this.#last.next = entry;
+    } else {
+      this.#first = entry;
+    }
+    this.#last = entry;
+    this.#size++;
+
+    return () => this.#remove(entry);
+  }
+
+  shift(): Task | undefined {
+    const entry = this.#first;
+    if (entry) {
+      this.#remove(entry);
+    }
+    return entry?.task;
+  }
+
+  takeAll(): Task[] {
+    const tasks: Task[] = [];
+    while (this.#first) {
+      tasks.push(this.shift()!);
+    }
+    return tasks;
+  }
+
+  #remove(entry: Entry): void {
+    if (entry !== this.#first && !entry.prev) {
+      return; // already removed
+    }
+
+    if (entry.prev) {
+      entry.prev.next = entry.next;
+    } else {
+      this.#first = entry.next;
+    }
+    if (entry.next) {
+      entry.next.prev = entry.prev;
+    } else {
+      this.#last = entry.prev;
+    }
+    entry.prev = entry.next = undefined;
+    this.#size--;
+  }
+}
+
 export function fromOptions(options?: {
   maxConcurrency?: number;
   maxQueueLength?: number;

@@ -1,18 +1,23 @@
 import type { BufferStrategyOptions } from "../../buffer/BufferLike.ts";
-import type { CancellationToken } from "../../cancellation/CancellationToken.ts";
+import type {
+  CancellationController,
+  CancellationToken,
+} from "../../cancellation/CancellationToken.ts";
 import type { FlowProcessor } from "./FlowProcessor.ts";
 import type { FlowPublisher } from "./FlowPublisher.ts";
 import type { IterableLike } from "../IterableLike.ts";
-import type { Observable } from "../_rx.types.ts";
+import type { Observable, ObservableInput } from "../_rx.types.ts";
 
 import {
   CancellationIterableOptions,
   type CancellationIterableOptionsExtended,
 } from "../../cancellation/CancellationIterableOptions.ts";
 import { cancellableIterable } from "../../cancellation/cancellableIterable.ts";
+import { createCancellation } from "../../cancellation/createCancellation.ts";
+import { closeIterator } from "../closeIterator.ts";
 import { createObservable } from "../createObservable.ts";
 import { type EventOptions, fromEvent } from "../fromEvent.ts";
-import { fromIterableLike } from "../fromIterableLike.ts";
+import { toAsyncIterable } from "../fromIterableLike.ts";
 import { fromObservable } from "../fromObservable.ts";
 import { Maybe } from "../../Maybe.ts";
 import { Pipeable } from "../pipeable/Pipeable.ts";
@@ -71,7 +76,7 @@ export type Flowable = {
    * @returns A flow publisher that emits values from the observable.
    */
   fromObservable<T>(
-    observable: Observable<T>,
+    observable: ObservableInput<T>,
     options?: FromOptions<T>,
   ): FlowPublisher<T>;
 
@@ -96,6 +101,19 @@ export type Flowable = {
     type: K,
     options?: EventOptions<WindowEventMap[K]>,
   ): FlowPublisher<WindowEventMap[K]>;
+
+  /**
+   * Creates a flow publisher that emits the events of the given target.
+   * @param target The target to listen on.
+   * @param type The type of the event.
+   * @param options Additional options for creating the flow publisher.
+   * @returns A flow publisher that emits values from the event.
+   */
+  fromEvent<T extends Event>(
+    target: EventTarget,
+    type: string,
+    options?: EventOptions<T>,
+  ): FlowPublisher<T>;
 };
 
 /**
@@ -124,20 +142,22 @@ export const Flowable = Object.freeze({
       throw new Error("Invalid iterable like input type");
     }
 
-    return createFlowPublisher<T>(() => fromIterableLike<T>(it));
+    return createFlowPublisher<T>(() => toAsyncIterable<T>(it));
   },
   concat<T>(...sources: FlowPublisher<T>[]): FlowPublisher<T> {
-    return createFlowPublisher<T>(async function* () {
-      for (const source of sources) {
-        yield* source.toIterable();
-      }
-    });
+    return createFlowPublisher<T>(() =>
+      withdrawable(async function* (token) {
+        for (const source of sources) {
+          yield* source.toIterable(token);
+        }
+      })
+    );
   },
   fromGenerator<T>(generator: () => AsyncGenerator<T>): FlowPublisher<T> {
     return createFlowPublisher(generator);
   },
   fromObservable<T>(
-    observable: Observable<T>,
+    observable: ObservableInput<T>,
     options?: FromOptions<T>,
   ): FlowPublisher<T> {
     return Flowable.of(fromObservable<T>(observable, options));
@@ -146,63 +166,37 @@ export const Flowable = Object.freeze({
     // deno-lint-ignore no-explicit-any
     ...args: any[]
   ): FlowPublisher<T> {
-    return Flowable.of(fromEvent(args[0], args[1]));
+    return Flowable.of(
+      (fromEvent as (...args: unknown[]) => AsyncIterable<T>)(...args),
+    );
   },
 }) as Flowable;
 
 function createFlowPublisher<T>(
-  generator: () => AsyncGenerator<T>,
-  connectable?: FlowProcessor<T, T>,
+  generator: () => AsyncIterable<T>,
+  // deno-lint-ignore no-explicit-any
+  connectable: FlowProcessor<any, T> = createFlowProcessor<T>(),
 ): FlowPublisher<T> {
-  connectable ??= createFlowProcessor<T>();
+  const next = <R>(processor: FlowProcessor<unknown, R>): FlowPublisher<R> =>
+    // the generator feeds the first stage, so its type is not the output type
+    createFlowPublisher<R>(
+      generator as unknown as () => AsyncIterable<R>,
+      processor,
+    );
+
   const flowable: FlowPublisher<T> = {
-    filter: (predicate) => {
-      connectable.filter(predicate);
-      return createFlowPublisher(generator, connectable);
-    },
-    map: <R>(
-      mapper: (t: T, index: number) => Promise<R> | R,
-    ): FlowPublisher<R> => {
-      connectable.map(mapper);
-      return createFlowPublisher(
-        generator,
-        connectable,
-      ) as unknown as FlowPublisher<R>;
-    },
-    compose: <R>(
-      mapper: (t: T, index: number) => AsyncGenerator<R>,
-    ): FlowPublisher<R> => {
-      connectable.compose(mapper);
-      return createFlowPublisher(
-        generator,
-        connectable,
-      ) as unknown as FlowPublisher<R>;
-    },
-    peek: (cb) => {
-      connectable.peek(cb);
-      return createFlowPublisher(generator, connectable);
-    },
-    skipUntil: (predicate) => {
-      connectable.skipUntil(predicate);
-      return createFlowPublisher(generator, connectable);
-    },
-    takeWhile: (predicate) => {
-      connectable.takeWhile(predicate);
-      return createFlowPublisher(generator, connectable);
-    },
-    resumeOnError: (onError) => {
-      connectable.resumeOnError(onError);
-      return createFlowPublisher(generator, connectable);
-    },
-    chunk: (size) => {
-      connectable.chunk(size);
-      // deno-lint-ignore no-explicit-any
-      return createFlowPublisher(generator, connectable) as FlowPublisher<any>;
-    },
+    filter: (predicate) => next(connectable.filter(predicate)),
+    map: (mapper) => next(connectable.map(mapper)),
+    compose: (mapper) => next(connectable.compose(mapper)),
+    peek: (cb) => next(connectable.peek(cb)),
+    skipUntil: (predicate) => next(connectable.skipUntil(predicate)),
+    takeWhile: (predicate) => next(connectable.takeWhile(predicate)),
+    resumeOnError: (onError) => next(connectable.resumeOnError(onError)),
+    chunk: (size) => next(connectable.chunk(size)),
     pipe: (connectable) => {
       return Flowable.of(
-        connectable.toIterable(
-          flowable.toIterable(),
+        withdrawable((token) =>
+          connectable.toIterable(flowable.toIterable(token))
         ),
       );
     },
@@ -247,45 +241,24 @@ function createFlowPublisher<T>(
 
 function createFlowProcessor<S, T = S>(
   // deno-lint-ignore no-explicit-any
-  pipeables = new Array<Pipeable<any>>(),
+  pipeables: ReadonlyArray<Pipeable<any>> = [],
 ): FlowProcessor<S, T> {
-  const pipeablesCopy = pipeables.slice();
+  const next = <R>(
+    // deno-lint-ignore no-explicit-any
+    stage: Pipeable<any, any>,
+  ): FlowProcessor<S, R> => createFlowProcessor<S, R>([...pipeables, stage]);
 
   const connectable: FlowProcessor<S, T> = {
-    filter: (predicate) => {
-      pipeablesCopy.push(p.filter(predicate));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    map: <R>(mapper: (t: T, index: number) => Promise<R> | R) => {
-      pipeablesCopy.push(p.map(mapper));
-      return createFlowProcessor<S, R>(pipeablesCopy);
-    },
-    compose: <R>(mapper: (t: T, index: number) => AsyncGenerator<R>) => {
-      pipeablesCopy.push(p.compose(mapper));
-      return createFlowProcessor<S, R>(pipeablesCopy);
-    },
-    peek: (cb) => {
-      pipeablesCopy.push(p.peek(cb));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    skipUntil: (predicate) => {
-      pipeablesCopy.push(p.skipUntil(predicate));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    takeWhile: (predicate) => {
-      pipeablesCopy.push(p.takeWhile(predicate));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    resumeOnError: (onError) => {
-      pipeablesCopy.push(p.resumeOnError(onError));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    chunk: (size) => {
-      pipeablesCopy.push(p.chunk(size));
-      return createFlowProcessor(pipeablesCopy);
-    },
+    filter: (predicate) => next(p.filter(predicate)),
+    map: (mapper) => next(p.map(mapper)),
+    compose: (mapper) => next(p.compose(mapper)),
+    peek: (cb) => next(p.peek(cb)),
+    skipUntil: (predicate) => next(p.skipUntil(predicate)),
+    takeWhile: (predicate) => next(p.takeWhile(predicate)),
+    resumeOnError: (onError) => next(p.resumeOnError(onError)),
+    chunk: (size) => next(p.chunk(size)),
     toIterable(input, options) {
-      return iterateWithPipelines(input, pipeablesCopy, options);
+      return iterateWithPipelines(input, pipeables, options);
     },
     async toArray(
       input: IterableLike<S>,
@@ -295,7 +268,7 @@ function createFlowProcessor<S, T = S>(
       for await (
         const item of iterateWithPipelines<S, T>(
           input,
-          pipeablesCopy,
+          pipeables,
           options,
           {
             throwOnCancellation: true,
@@ -308,7 +281,7 @@ function createFlowProcessor<S, T = S>(
     },
     async forEach(input: IterableLike<S>, cb, options) {
       for await (
-        const item of iterateWithPipelines(input, pipeablesCopy, options, {
+        const item of iterateWithPipelines(input, pipeables, options, {
           throwOnCancellation: true,
         })
       ) {
@@ -316,7 +289,7 @@ function createFlowProcessor<S, T = S>(
       }
     },
     async selectFirst(input, options) {
-      const gen = iterateWithPipelines(input, pipeablesCopy, options, {
+      const gen = iterateWithPipelines(input, pipeables, options, {
         throwOnCancellation: true,
       });
 
@@ -330,7 +303,7 @@ function createFlowProcessor<S, T = S>(
     async selectLast(input, options) {
       let lastItem: T | undefined;
       for await (
-        const item of iterateWithPipelines(input, pipeablesCopy, options, {
+        const item of iterateWithPipelines(input, pipeables, options, {
           throwOnCancellation: true,
         })
       ) {
@@ -339,11 +312,14 @@ function createFlowProcessor<S, T = S>(
       return Maybe.of(lastItem);
     },
     toObservable: (input): Observable<T> => {
-      return createObservable<T>((subscriber) => {
+      let controller: CancellationController;
+      const observable = createObservable<T>((subscriber) => {
+        controller = createCancellation();
+        const { token } = controller;
         (async () => {
           try {
             for await (
-              const item of iterateWithPipelines(input, pipeablesCopy)
+              const item of iterateWithPipelines(input, pipeables, token)
             ) {
               if (subscriber.isCancelled) {
                 return;
@@ -356,6 +332,17 @@ function createFlowProcessor<S, T = S>(
           }
         })();
       });
+
+      return {
+        subscribe: (subscriber) => {
+          const unsubscribe = observable.subscribe(subscriber);
+          const { cancel } = controller;
+          return () => {
+            unsubscribe();
+            cancel(); // withdraws a read that is still waiting for the source
+          };
+        },
+      };
     },
   };
   return connectable;
@@ -363,12 +350,91 @@ function createFlowProcessor<S, T = S>(
 
 function iterateWithPipelines<S, T = S>(
   input: IterableLike<S>,
-  pipeables: Array<Pipeable<unknown>>,
+  pipeables: ReadonlyArray<Pipeable<unknown>>,
   options?: CancellationIterableOptionsExtended,
   defaults?: CancellationIterableOptions,
 ): AsyncGenerator<T> {
+  const resolved = CancellationIterableOptions.from(options, defaults);
+  const { token } = resolved;
+  const source = token && token.state !== "none"
+    ? closeOnCancel(toAsyncIterable(input), token)
+    : input;
+
   return cancellableIterable(
-    Pipeable.toIterable(input, ...pipeables),
-    CancellationIterableOptions.from(options, defaults),
+    Pipeable.toIterable<S, T>(source, ...pipeables),
+    resolved,
   );
+}
+
+/**
+ * Lets `return()` interrupt a read that is still waiting, which a generator
+ * alone would hold back until the read completes. The token given to `create`
+ * is cancelled in that case and has to reach the sources.
+ */
+function withdrawable<T>(
+  create: (token: CancellationToken) => AsyncGenerator<T>,
+): AsyncGenerator<T> {
+  const { token, cancel } = createCancellation();
+  const it = create(token);
+  let waiting = 0;
+  const track = async (read: Promise<IteratorResult<T>>) => {
+    waiting++;
+    try {
+      return await read;
+    } finally {
+      waiting--;
+    }
+  };
+
+  const iterator = {
+    [Symbol.asyncIterator]: () => iterator,
+    next: () => track(it.next()),
+    throw: (e: unknown) => track(it.throw(e)),
+    return: (value: unknown) => {
+      if (waiting > 0) {
+        cancel();
+      }
+      return it.return(value);
+    },
+  } as AsyncGenerator<T>;
+  return iterator;
+}
+
+/**
+ * Closes the source as soon as the token is cancelled. The stages between the
+ * source and the consumer are generators, which cannot be closed while they
+ * wait for a read, so the source has to be closed directly.
+ */
+async function* closeOnCancel<T>(
+  source: AsyncIterable<T>,
+  token: CancellationToken,
+): AsyncGenerator<T> {
+  const it = source[Symbol.asyncIterator]() as AsyncGenerator<T>;
+  let isClosed = false;
+  const guarded = {
+    [Symbol.asyncIterator]: () => guarded,
+    next: () => it.next(),
+    return: async (value?: unknown) => {
+      if (!isClosed) {
+        isClosed = true;
+        await it.return?.(value);
+      }
+      return { done: true, value };
+    },
+    // errors from later stages are offered to the source, if it takes them
+    ...(it.throw && { throw: (e: unknown) => it.throw(e) }),
+  } as AsyncGenerator<T>;
+
+  const unregister = token.register(() => closeIterator(guarded));
+  try {
+    if ("throw" in guarded) {
+      yield* guarded;
+    } else {
+      for await (const item of guarded as AsyncIterable<T>) {
+        yield item;
+      }
+    }
+  } finally {
+    unregister();
+  }
 }

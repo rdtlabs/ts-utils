@@ -78,15 +78,13 @@ export class ImmutableSet<T> implements Iterable<T>, ReadonlySet<T> {
     return this.values();
   }
 
-  /** Calls `callback` once for each value in the set. */
+  /** Calls `callback` once for each value in the set, with `thisArg` as its `this`. */
   forEach(
     callback: (value: T, value2: T, set: ReadonlySet<T>) => void,
     // deno-lint-ignore no-explicit-any, explicit-module-boundary-types
     thisArg?: any,
   ): void {
-    this.#data.forEach((value) =>
-      callback.call(thisArg, value, value, thisArg)
-    );
+    this.#data.forEach((value) => callback.call(thisArg, value, value, this));
   }
 
   /** Returns a new `Set` containing values present in both sets (ES2024). */
@@ -195,7 +193,8 @@ export class ImmutableSet<T> implements Iterable<T>, ReadonlySet<T> {
 export type ImmutableSetBuilder<T> = ImmutableSetBuilderImpl<T>;
 
 class ImmutableSetBuilderImpl<T> {
-  readonly #data: Set<T>;
+  #data: Set<T>;
+  #isShared = false;
   readonly #factory: (source: Set<T>) => ImmutableSet<T>;
 
   constructor(
@@ -208,21 +207,21 @@ class ImmutableSetBuilderImpl<T> {
 
   /** Adds `value` to the set. Returns `this`. */
   add(value: T): this {
-    this.#data.add(value);
+    this.#writable().add(value);
     return this;
   }
 
   /** Adds all values from the given iterable. Returns `this`. */
   addAll(values: Iterable<T>): this {
     for (const v of values) {
-      this.#data.add(v);
+      this.#writable().add(v);
     }
     return this;
   }
 
   /** Removes `value` from the set. Returns `this`. */
   delete(value: T): this {
-    this.#data.delete(value);
+    this.#writable().delete(value);
     return this;
   }
 
@@ -238,6 +237,16 @@ class ImmutableSetBuilderImpl<T> {
 
   /** Builds and returns a new {@linkcode ImmutableSet} from the current values. */
   build(): ImmutableSet<T> {
+    this.#isShared = true;
     return this.#factory(this.#data);
+  }
+
+  /** Copies the data before the first write after a build, which shares it. */
+  #writable(): Set<T> {
+    if (this.#isShared) {
+      this.#data = new Set(this.#data);
+      this.#isShared = false;
+    }
+    return this.#data;
   }
 }

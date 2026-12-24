@@ -449,6 +449,8 @@ Deno.test("valueEquals returns true for structurally equal branded composites", 
 // =============================================================================
 
 import { VO } from "./index.ts";
+import { ImmutableMap } from "../collections/ImmutableMap.ts";
+import { ImmutableSet } from "../collections/ImmutableSet.ts";
 
 Deno.test("ValueObject.from creates a frozen, branded flat object", () => {
   const addr: Address = VO.object({
@@ -577,4 +579,214 @@ Deno.test("ValueObject.getKind returns undefined for non-branded objects", () =>
 
 Deno.test("ValueObject const is frozen", () => {
   assertEquals(Object.isFrozen(VO), true);
+});
+
+// =============================================================================
+// Immutability, brand and validation tests
+// =============================================================================
+
+// Untyped, because most of these inputs are rejected or converted at runtime
+// deno-lint-ignore no-explicit-any
+const { object: flat, composite, map: valueMap, set: valueSet, parseObject, parseComposite } = VO as any;
+
+Deno.test("value objects do not share or freeze the caller's data", () => {
+  const input = {
+    tags: ["a"],
+    date: new Date(1),
+    dates: [new Date(1)],
+    nested: { x: 1, list: [1] },
+    items: [{ x: 1 }],
+    map: new Map([["k", { x: 1 }]]),
+    set: new Set([{ x: 1 }]),
+  };
+  const vo = composite(input);
+
+  input.tags.push("b");
+  input.date.setTime(5);
+  input.dates[0].setTime(5);
+  input.nested.x = 2;
+  input.nested.list.push(2);
+  input.items[0].x = 2;
+  input.items.push({ x: 3 });
+  input.map.get("k")!.x = 2;
+  input.map.clear();
+  for (const item of input.set) item.x = 2;
+  input.set.clear();
+
+  assertEquals(vo.tags, ["a"]);
+  assertEquals(vo.date.getTime(), 1);
+  assertEquals(vo.dates[0].getTime(), 1);
+  assertEquals({ ...vo.nested }, { x: 1, list: [1] });
+  assertEquals(vo.items.length, 1);
+  assertEquals(vo.items[0].x, 1);
+  assertEquals(vo.map.get("k").x, 1);
+  assertEquals([...vo.set][0].x, 1);
+});
+
+Deno.test("flat value objects do not share or freeze the caller's data", () => {
+  const input = { tags: ["a"], date: new Date(1) };
+  const vo = flat(input);
+  input.tags.push("b");
+  input.date.setTime(5);
+  assertEquals(vo.tags, ["a"]);
+  assertEquals(vo.date.getTime(), 1);
+});
+
+Deno.test("composite accepts frozen input", () => {
+  const vo = composite({
+    a: Object.freeze({ x: 1 }),
+    b: Object.freeze([{ x: 1 }]),
+    m: new Map([["k", Object.freeze({ x: 1 })]]),
+  });
+  assertEquals(VO.isFlat(vo.a), true);
+  assertEquals(VO.isFlat(vo.b[0]), true);
+  assertEquals(VO.isFlat(vo.m.get("k")), true);
+});
+
+Deno.test("composite turns raw maps and sets into value collections", () => {
+  const vo = composite({ m: new Map([["k", { x: 1 }]]), s: new Set([{ x: 1 }]) });
+  assertEquals(VO.getKind(vo.m), "map");
+  assertEquals(VO.getKind(vo.s), "set");
+  assertThrows(() => vo.m.clear(), TypeError, "frozen");
+  assertThrows(() => vo.s.clear(), TypeError, "frozen");
+});
+
+Deno.test("value collections cannot be changed through built-in prototypes", () => {
+  const map = valueMap([["k", { x: 1 }]]);
+  const set = valueSet([{ x: 1 }]);
+  assertThrows(() => Map.prototype.clear.call(map), TypeError);
+  assertThrows(() => Set.prototype.clear.call(set), TypeError);
+  assertEquals(map.size, 1);
+  assertEquals(set.size, 1);
+});
+
+Deno.test("value collections made from immutable collections leave these alone", () => {
+  const map = ImmutableMap.of([["k", { x: 1 }]]);
+  const set = ImmutableSet.of([{ x: 1 }]);
+  const map2 = valueMap(map);
+  const set2 = valueSet(set);
+  assertEquals(VO.isAny(map), false);
+  assertEquals(VO.isAny(set), false);
+  map.get("k")!.x = 2;
+  assertEquals(map2.get("k").x, 1);
+  assertEquals(VO.isFlat([...set2][0]), true);
+  assertEquals(valueMap(map2) === map2, true);
+  assertEquals(valueSet(set2) === set2, true);
+});
+
+Deno.test("value collections behave like the built-in ones", () => {
+  const item = VO.object({ x: 1 });
+  const map = valueMap([["k", item]]);
+  const set = valueSet([item]);
+  const self = {};
+  const calls: unknown[][] = [];
+  const record = function (this: unknown, ...args: unknown[]) {
+    calls.push([this, ...args]);
+  };
+  map.forEach(record, self);
+  set.forEach(record, self);
+  const expected = [[self, item, "k", map], [self, item, item, set]];
+  assertEquals(calls.map((c, i) => c.every((v, j) => v === expected[i][j])), [true, true]);
+  assertEquals([...map], [["k", item]]);
+  assertEquals(map.has("k"), true);
+  assertEquals(set.has(item), true);
+});
+
+Deno.test("ValueMap finds date keys by time", () => {
+  const key = new Date(1);
+  const map = valueMap([[key, { x: 1 }]]);
+  assertEquals(map.has(key), true);
+  assertEquals(map.get(new Date(1)).x, 1);
+  assertEquals(map.has(new Date(2)), false);
+  key.setTime(2);
+  assertEquals(map.has(new Date(1)), true);
+  assertEquals(valueMap([[new Date(1), { x: 1 }], [new Date(1), { x: 2 }]]).size, 1);
+});
+
+Deno.test("the brand cannot be forged or inherited", () => {
+  const vo = VO.object({ x: 1 });
+  assertEquals(Object.getOwnPropertySymbols(vo), []);
+  assertEquals(VO.isValueObject(Object.create(vo)), false);
+  assertEquals(VO.isAny(Object.create(vo)), false);
+  assertEquals(VO.getKind(Object.create(vo)), undefined);
+});
+
+for (const json of ["null", "5", "[1,2]", '"ab"', "true"]) {
+  Deno.test(`parseObject and parseComposite reject ${json}`, () => {
+    assertThrows(() => parseObject(json), TypeError);
+    assertThrows(() => parseComposite(json), TypeError);
+  });
+}
+
+Deno.test("value objects reject anything but plain objects and primitives", () => {
+  class Point {
+    x = 1;
+  }
+  for (const bad of [new Map(), new Set(), new Date(), [1], new Point(), null, undefined, "ab"]) {
+    assertThrows(() => flat(bad), TypeError);
+    assertThrows(() => composite(bad), TypeError);
+  }
+  for (const bad of [new Map(), new Set(), [1], new Point(), () => 1, { nested: { x: 1 } }]) {
+    assertThrows(() => composite({ list: [bad] }), TypeError);
+    assertThrows(() => valueMap([["k", bad]]), TypeError);
+    assertThrows(() => valueSet([bad]), TypeError);
+  }
+  assertThrows(() => composite({ point: new Point() }), TypeError);
+  assertThrows(() => valueMap([[{}, { x: 1 }]]), TypeError);
+});
+
+Deno.test("value objects accept objects without a prototype", () => {
+  const bare = Object.assign(Object.create(null), { x: 1 });
+  assertEquals(flat(bare).x, 1);
+  assertEquals(composite({ bare }).bare.x, 1);
+});
+
+Deno.test("a __proto__ key stays an ordinary property", () => {
+  const vo = parseComposite('{"__proto__":{"x":1}}');
+  assertEquals(Object.getPrototypeOf(vo), Object.prototype);
+  assertEquals(Object.keys(vo), ["__proto__"]);
+});
+
+Deno.test("valueEquals treats NaN as equal to itself, and 0 as equal to -0", () => {
+  assertEquals(VO.equals(flat({ a: NaN }), flat({ a: NaN })), true);
+  assertEquals(VO.equals(flat({ a: [NaN] }), flat({ a: [1] })), false);
+  assertEquals(VO.equals(flat({ a: 0 }), flat({ a: -0 })), true);
+  assertEquals(VO.equals(valueSet([{ a: 0 }]), valueSet([{ a: -0 }])), true);
+});
+
+Deno.test("valueEquals matches each set member once", () => {
+  const a = valueSet([{ x: 1 }, { x: 1 }]);
+  const b = valueSet([{ x: 1 }, { x: 2 }]);
+  assertEquals(VO.equals(a, b), false);
+  assertEquals(VO.equals(b, a), false);
+  assertEquals(VO.equals(a, valueSet([{ x: 1 }, { x: 1 }])), true);
+});
+
+Deno.test("valueEquals ignores property and member order in sets", () => {
+  const a = valueSet([{ x: 1, d: new Date(1), t: ["a"] }, { x: "1" }]);
+  const b = valueSet([{ x: "1" }, { t: ["a"], d: new Date(1), x: 1 }]);
+  assertEquals(VO.equals(a, b), true);
+  assertEquals(VO.equals(valueSet([{ x: 1 }]), valueSet([{ x: "1" }])), false);
+});
+
+Deno.test("valueEquals compares maps with date keys", () => {
+  const map = (time: number) => valueMap([[new Date(time), { x: 1 }]]);
+  assertEquals(VO.equals(map(1), map(1)), true);
+  assertEquals(VO.equals(map(1), map(2)), false);
+});
+
+Deno.test("valueEquals does not compare every pair of set members", () => {
+  const set = (offset: number) =>
+    valueSet(Array.from({ length: 1000 }, (_, i) => ({ x: (i + offset) % 1000 })));
+  const a = set(0);
+  const b = set(500);
+  let calls = 0;
+  const { keys } = Object;
+  Object.keys = (o: object) => (calls++, keys(o));
+  try {
+    assertEquals(VO.equals(a, b), true);
+  } finally {
+    Object.keys = keys;
+  }
+  assertEquals(calls < 10_000, true);
 });

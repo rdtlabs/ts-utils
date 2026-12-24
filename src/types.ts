@@ -29,7 +29,10 @@ export type MaybeResult<T> = { value: T; ok: true } | {
 
 /**
  * A type representing a time value as a number of milliseconds,
- * Date, or Deadline
+ * Date, or Deadline.
+ *
+ * As a timeout, `0`, a negative number, a past Date and an expired Deadline have
+ * already expired, and `Infinity` never expires. `NaN` and an invalid Date are errors.
  */
 export type TimeoutInput = number | Date | Deadline;
 
@@ -44,19 +47,20 @@ export const TimeoutInput: {
   minMs(a: TimeoutInput, b?: TimeoutInput): number;
 } = {
   deriveTimeout(timeout: TimeoutInput): number {
+    let millis: number;
     if (timeout instanceof Date) {
-      return timeout.getTime() - Date.now();
+      millis = timeout.getTime() - Date.now();
+    } else if (typeof timeout === "number") {
+      millis = timeout;
+    } else {
+      millis = timeout?.remainingMillis;
     }
 
-    if (typeof timeout === "number") {
-      return timeout;
+    if (typeof millis !== "number" || Number.isNaN(millis)) {
+      throw new TypeError("Invalid timeout");
     }
 
-    if (typeof timeout?.remainingMillis === "number") {
-      return timeout.remainingMillis;
-    }
-
-    throw new TypeError("Invalid timeout");
+    return millis;
   },
   max(a: TimeoutInput, b?: TimeoutInput): TimeoutInput {
     const aMillis = this.deriveTimeout(a);

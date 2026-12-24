@@ -48,6 +48,18 @@ export interface ReadonlyList<T> extends ReadonlyArray<T> {
 }
 
 /**
+ * Array methods create their result with `new species(length)`, which the
+ * List constructor would treat as a list holding that number.
+ */
+function speciesOf(ctor: new () => unknown[]): ArrayConstructor {
+  return function (length = 0) {
+    const list = new ctor();
+    list.length = length;
+    return list;
+  } as unknown as ArrayConstructor;
+}
+
+/**
  * A List type that extends Array providing additional functionl
  * methods (e.g., `groupBy`)
  */
@@ -56,6 +68,10 @@ export class List<T> extends Array<T> {
     super();
     Object.setPrototypeOf(this, new.target.prototype);
     this.push(...args);
+  }
+
+  static override get [Symbol.species](): ArrayConstructor {
+    return speciesOf(this);
   }
 
   /**
@@ -175,17 +191,9 @@ export class List<T> extends Array<T> {
    * `groupBy` method on the `List` interface.
    */
   groupBy(...args: unknown[]): Map<unknown, List<T>> {
-    const arg = args[0];
-    const fn = typeof arg === "function" ? arg : (v: T) => v[arg as keyof T];
     const map = new Map<unknown, List<T>>();
-    for (const value of this) {
-      const key = fn(value);
-      const group = map.get(key);
-      if (!group) {
-        map.set(key, new List<T>(value));
-      } else {
-        group.push(value);
-      }
+    for (const [key, group] of __groupBy(this, args[0])) {
+      map.set(key, List.from(group));
     }
     return map;
   }
@@ -242,12 +250,9 @@ export class List<T> extends Array<T> {
 
   override splice(start: number, deleteCount?: number): List<T>;
   override splice(start: number, deleteCount: number, ...items: T[]): List<T>;
-  override splice(
-    start: number,
-    deleteCount: number,
-    ...items: unknown[]
-  ): unknown {
-    return new List(...super.splice(start, deleteCount, ...(items as any)));
+  override splice(...args: unknown[]): unknown {
+    // an omitted deleteCount differs from undefined, so forward args as given
+    return super.splice(...(args as [number, number, ...any[]]));
   }
 
   override flatMap<U, This = undefined>(
@@ -291,15 +296,5 @@ export function groupBy<T>(...args: unknown[]): Map<unknown, T[]> {
 
 function __groupBy<T>(list: readonly T[], arg: unknown): Map<unknown, T[]> {
   const fn = typeof arg === "function" ? arg : (v: T) => v[arg as keyof T];
-  const map = new Map<unknown, T[]>();
-  for (const value of list) {
-    const key = fn(value);
-    const group = map.get(key);
-    if (group) {
-      group.push(value);
-    } else {
-      map.set(key, [value]);
-    }
-  }
-  return map;
+  return Map.groupBy(list, (value) => fn(value));
 }

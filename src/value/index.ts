@@ -1,5 +1,5 @@
 // Public API — types from types.ts, runtime from value.ts.
-// No _internal.ts exists. The brand symbol is closure-scoped in value.ts.
+// The brands are private to value.ts.
 
 export type {
   AnyBrandedValue,

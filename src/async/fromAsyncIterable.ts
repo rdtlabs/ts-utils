@@ -1,6 +1,7 @@
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import type { Observable, Subscriber, Unsubscribe } from "./_rx.types.ts";
 import { cancellableIterable } from "../cancellation/cancellableIterable.ts";
+import { fromCancellation } from "../cancellation/fromCancellation.ts";
 
 /**
  * Converts an async iterable into an Observable.
@@ -26,53 +27,44 @@ export function fromAsyncIterable<T>(
       }
 
       isSubscribed = true;
+      let isActive = true;
+      const finish = () => {
+        isActive = false;
+        isSubscribed = false;
+      };
 
-      const cancellable = cancellableIterable(
-        iterable,
-        cancellationToken,
-      );
+      // cancelled on unsubscribe, so that a read which is waiting is withdrawn
+      const subscription = fromCancellation(cancellationToken);
 
-      const iterator = cancellable[Symbol.asyncIterator]();
       (async () => {
         try {
-          let completed = false;
-          try {
-            while (isSubscribed) {
-              const result = await iterator.next();
-              if (result.done) {
-                completed = true;
-                break;
-              }
-              sub.next?.(result.value);
+          const items = cancellableIterable(iterable, subscription.token);
+          for await (const item of items) {
+            if (isActive) {
+              sub.next?.(item);
             }
-            if (isSubscribed) {
-              isSubscribed = false;
-              sub.complete?.();
-            }
-          } catch (e) {
-            if (isSubscribed) {
-              isSubscribed = false;
-              sub.error?.(e);
-            }
-          } finally {
-            if (!completed) {
-              iterator.return?.(undefined);
+            if (!isActive) {
+              return;
             }
           }
-        } catch {
-          console.error("Unhandled error during async iteration cleanup");
+          if (isActive) {
+            finish();
+            sub.complete?.();
+          }
+        } catch (e) {
+          if (isActive) {
+            finish();
+            sub.error?.(e);
+          }
         }
-      })();
+      })().catch(() => {
+        console.error("Unhandled error in an observer's error handler");
+      });
 
-      let canceled = false;
       return () => {
-        if (canceled) {
-          return;
-        }
-        canceled = true;
-        if (isSubscribed) {
-          isSubscribed = false;
-          iterator.return?.(undefined);
+        if (isActive) {
+          finish();
+          subscription.cancel();
         }
       };
     },

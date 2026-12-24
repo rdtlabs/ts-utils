@@ -150,3 +150,9 @@ Deno.test("objects requireElse test", () => {
   assert(objects.requireElse(undefined, 1) === 1);
   assert(objects.requireElse(1, 2) === 1);
 });
+Deno.test("objects isThenable handles null and functions", () => {
+  assertFalse(objects.isThenable(null));
+  assertFalse(objects.isThenable(undefined));
+  assertFalse(objects.isThenable(() => {}));
+  assert(objects.isThenable(Object.assign(() => {}, { then: () => {} })));
+});

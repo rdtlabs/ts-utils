@@ -42,7 +42,7 @@ export interface FlowProcessor<S, T> {
    * Executes the provided callback function for each value in the stream without modifying the stream.
    *
    * @param cb A callback function that is called for each value in the stream.
-   * @returns The same `FlowProcessor` instance.
+   * @returns A new `FlowProcessor` that calls the callback for each value.
    */
   peek(cb: (item: T) => void): FlowProcessor<S, T>;
 

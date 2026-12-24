@@ -88,13 +88,15 @@ export class ImmutableMap<K, V> implements Iterable<[K, V]>, ReadonlyMap<K, V> {
     return this.entries();
   }
 
-  /** Calls `callback` once for each entry in the map. */
+  /** Calls `callback` once for each entry in the map, with `thisArg` as its `this`. */
   forEach(
     callback: (value: V, key: K, map: ReadonlyMap<K, V>) => void,
     // deno-lint-ignore no-explicit-any, explicit-module-boundary-types
     thisArg?: any,
   ): void {
-    this.#data.forEach((value, key) => callback(value, key, thisArg));
+    this.#data.forEach((value, key) =>
+      callback.call(thisArg, value, key, this)
+    );
   }
 
   // -- Derived immutable operations (return new instances) --
@@ -171,7 +173,8 @@ export class ImmutableMap<K, V> implements Iterable<[K, V]>, ReadonlyMap<K, V> {
 export type ImmutableMapBuilder<K, V> = ImmutableMapBuilderImpl<K, V>;
 
 class ImmutableMapBuilderImpl<K, V> {
-  readonly #data: Map<K, V>;
+  #data: Map<K, V>;
+  #isShared = false;
   readonly #factory: (source: Map<K, V>) => ImmutableMap<K, V>;
 
   constructor(
@@ -184,21 +187,21 @@ class ImmutableMapBuilderImpl<K, V> {
 
   /** Adds or replaces the entry for `key`. Returns `this`. */
   set(key: K, value: V): this {
-    this.#data.set(key, value);
+    this.#writable().set(key, value);
     return this;
   }
 
   /** Adds all entries from the given iterable. Returns `this`. */
   setAll(entries: Iterable<[K, V]>): this {
     for (const [k, v] of entries) {
-      this.#data.set(k, v);
+      this.#writable().set(k, v);
     }
     return this;
   }
 
   /** Removes the entry for `key`. Returns `this`. */
   delete(key: K): this {
-    this.#data.delete(key);
+    this.#writable().delete(key);
     return this;
   }
 
@@ -214,6 +217,16 @@ class ImmutableMapBuilderImpl<K, V> {
 
   /** Builds and returns a new {@linkcode ImmutableMap} from the current entries. */
   build(): ImmutableMap<K, V> {
+    this.#isShared = true;
     return this.#factory(this.#data);
+  }
+
+  /** Copies the data before the first write after a build, which shares it. */
+  #writable(): Map<K, V> {
+    if (this.#isShared) {
+      this.#data = new Map(this.#data);
+      this.#isShared = false;
+    }
+    return this.#data;
   }
 }

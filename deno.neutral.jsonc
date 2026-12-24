@@ -1,0 +1,9 @@
+// Type checks the shipped source without Deno's types, so that using a Deno
+// global in it is an error. Tests need "deno.ns" and use deno.jsonc instead.
+// Run: deno check --config deno.neutral.jsonc src/
+{
+  "compilerOptions": {
+    "lib": ["esnext", "dom", "dom.iterable"]
+  },
+  "exclude": ["src/**/*.test.ts"]
+}

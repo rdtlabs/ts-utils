@@ -9,7 +9,11 @@ on:
       - "!src/**/*.test.ts"
 
 jobs:
+  ci:
+    uses: ./.github/workflows/ci.yaml
+
   publish:
+    needs: ci
     runs-on: ubuntu-latest
 
     permissions:
@@ -17,7 +21,7 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Publish package
         run: npx jsr publish

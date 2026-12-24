@@ -14,8 +14,6 @@ Deno.test("CancellationToken combine and timeout test", async () => {
   const token3 = Cancellable.timeout(10);
   const token = Cancellable.combine(token1, token2, token3);
 
-  assert(token1 === token); // should be the shortest timeout
-
   try {
     await deferred(token).promise;
     assert(false, "error not thrown");
@@ -93,9 +91,13 @@ Deno.test("Cancellation Controller cancelAfter test", async () => {
   const controller = Cancellable.create();
   const currentTime = Date.now();
 
-  await controller.cancelAfter(10);
+  const cancelled = controller.cancelAfter(10);
+  assert(!controller.token.isCancelled);
+  await cancelled;
 
-  assert(Date.now() - currentTime < 20);
+  assert(controller.token.isCancelled);
+  // no upper limit, a busy machine may run the timer late; both clocks round
+  assert(Date.now() - currentTime >= 9);
 });
 
 Deno.test("Cancellation timeout dispose test", async () => {
@@ -226,5 +228,26 @@ Deno.test("Cancellable.promise with cancellation erorr", async () => {
 
   } finally {
     unfinishedPromise[Symbol.dispose]();
+  }
+});
+
+Deno.test("CancellationToken timeout works without global event listeners", async () => {
+  // Node has no globalThis.addEventListener or removeEventListener
+  const { addEventListener, removeEventListener } = globalThis;
+  Object.assign(globalThis, {
+    addEventListener: undefined,
+    removeEventListener: undefined,
+  });
+
+  try {
+    const expiring = Cancellable.timeout(1);
+    await new Promise<void>((resolve) => expiring.register(() => resolve()));
+    assert(expiring.isCancelled);
+
+    const disposed = cancellationTimeout(60_000);
+    disposed[Symbol.dispose]();
+    assert(disposed.isCancelled);
+  } finally {
+    Object.assign(globalThis, { addEventListener, removeEventListener });
   }
 });

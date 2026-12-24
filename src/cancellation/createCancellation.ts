@@ -4,6 +4,7 @@ import type {
   CancellationToken,
 } from "./CancellationToken.ts";
 import { cancellationSignal } from "./cancellationSignal.ts";
+import { startTimer } from "../timer.ts";
 
 /**
  * Creates a cancellation controller that allows you to manage cancellation tokens.
@@ -30,18 +31,24 @@ export function createCancellation(): CancellationController {
         return Promise.resolve();
       }
 
+      const millis = TimeoutInput.deriveTimeout(timeoutMillis);
+      if (millis <= 0) {
+        controller.cancel(reason);
+        return Promise.resolve();
+      }
+
       return new Promise((resolve) => {
-        const timerId = setTimeout(() => {
+        const stopTimer = startTimer(() => {
           try {
             controller.cancel(reason);
           } finally {
             resolve();
             unregister();
           }
-        }, Math.max(0, TimeoutInput.deriveTimeout(timeoutMillis)));
+        }, millis);
 
         const unregister = controller.token.register(() => {
-          clearTimeout(timerId);
+          stopTimer();
           resolve();
         });
       });
