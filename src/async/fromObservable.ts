@@ -1,5 +1,4 @@
 import type { BufferStrategyOptions } from "../buffer/BufferLike.ts";
-import type { ErrorLike } from "../types.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import type { Observable } from "./_rx.types.ts";
 import { Done } from "../done.ts";
@@ -47,18 +46,19 @@ export function fromObservable<T>(
 
   // deno-lint-ignore no-explicit-any
   let returnValue: any;
-  let thrownError: ErrorLike | undefined;
+  // boxed so that falsy errors still count as errors
+  let thrown: { error: unknown } | undefined;
 
-  const isDone = () => returnValue || thrownError;
+  const isDone = () => returnValue || thrown;
 
   // deno-lint-ignore no-explicit-any
-  const dispose = (v?: any, e?: ErrorLike) => {
+  const dispose = (v?: any, failure?: { error: unknown }) => {
     if (isDone()) {
       return;
     }
 
-    thrownError = e;
-    if (!thrownError) {
+    thrown = failure;
+    if (!thrown) {
       returnValue = {
         done: true,
         value: v,
@@ -90,7 +90,7 @@ export function fromObservable<T>(
       }
     },
     error: (e: unknown) => {
-      dispose(undefined, (e as ErrorLike) ?? new Error("Observable error"));
+      dispose(undefined, { error: e ?? new Error("Observable error") });
     },
     complete: () => {
       dispose();
@@ -112,8 +112,8 @@ export function fromObservable<T>(
         return {
           next: async () => {
             if (isDone()) {
-              if (thrownError) {
-                throw thrownError;
+              if (thrown) {
+                throw thrown.error;
               }
               return returnValue;
             }
@@ -121,29 +121,30 @@ export function fromObservable<T>(
             try {
               const tpl = await it.next();
               if (tpl.done) {
+                // no-op if the source failed while this read was waiting
                 dispose(tpl.value);
+                if (thrown) {
+                  throw thrown.error;
+                }
                 return returnValue;
               }
 
               return tpl;
             } catch (e) {
-              dispose(undefined, e as ErrorLike);
+              dispose(undefined, { error: e });
               throw e;
             }
           },
           throw: (e) => {
-            dispose(undefined, e as ErrorLike);
+            dispose(undefined, { error: e });
             return Promises.reject(e);
           },
           // deno-lint-ignore no-explicit-any
           return: (value: any) => {
-            if (returnValue !== undefined) {
-              return Promise.resolve(returnValue);
-            }
-
             dispose(value);
 
-            return Promise.resolve(returnValue);
+            // returnValue is unset if the source has already failed
+            return Promise.resolve(returnValue ?? { done: true, value });
           },
         };
       },

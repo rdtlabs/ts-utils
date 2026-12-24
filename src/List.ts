@@ -59,6 +59,20 @@ export class List<T> extends Array<T> {
   }
 
   /**
+   * Array methods create their result with `new species(length)`, which the
+   * constructor would treat as a list holding that number.
+   */
+  static override get [Symbol.species](): ArrayConstructor {
+    // deno-lint-ignore no-this-alias
+    const ctor = this;
+    return function (length = 0) {
+      const list = new ctor();
+      list.length = length;
+      return list;
+    } as unknown as ArrayConstructor;
+  }
+
+  /**
    * This static method creates a new instance of the `List` interface.
    * @param array items to be added to the list
    * @returns a new instance of the `List` interface
@@ -242,12 +256,9 @@ export class List<T> extends Array<T> {
 
   override splice(start: number, deleteCount?: number): List<T>;
   override splice(start: number, deleteCount: number, ...items: T[]): List<T>;
-  override splice(
-    start: number,
-    deleteCount: number,
-    ...items: unknown[]
-  ): unknown {
-    return new List(...super.splice(start, deleteCount, ...(items as any)));
+  override splice(...args: unknown[]): unknown {
+    // an omitted deleteCount differs from undefined, so forward args as given
+    return super.splice(...(args as [number, number, ...any[]]));
   }
 
   override flatMap<U, This = undefined>(

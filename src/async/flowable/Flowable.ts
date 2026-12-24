@@ -152,53 +152,25 @@ export const Flowable = Object.freeze({
 
 function createFlowPublisher<T>(
   generator: () => AsyncGenerator<T>,
-  connectable?: FlowProcessor<T, T>,
+  // deno-lint-ignore no-explicit-any
+  connectable: FlowProcessor<any, T> = createFlowProcessor<T>(),
 ): FlowPublisher<T> {
-  connectable ??= createFlowProcessor<T>();
+  const next = <R>(processor: FlowProcessor<unknown, R>): FlowPublisher<R> =>
+    // the generator feeds the first stage, so its type is not the output type
+    createFlowPublisher<R>(
+      generator as unknown as () => AsyncGenerator<R>,
+      processor,
+    );
+
   const flowable: FlowPublisher<T> = {
-    filter: (predicate) => {
-      connectable.filter(predicate);
-      return createFlowPublisher(generator, connectable);
-    },
-    map: <R>(
-      mapper: (t: T, index: number) => Promise<R> | R,
-    ): FlowPublisher<R> => {
-      connectable.map(mapper);
-      return createFlowPublisher(
-        generator,
-        connectable,
-      ) as unknown as FlowPublisher<R>;
-    },
-    compose: <R>(
-      mapper: (t: T, index: number) => AsyncGenerator<R>,
-    ): FlowPublisher<R> => {
-      connectable.compose(mapper);
-      return createFlowPublisher(
-        generator,
-        connectable,
-      ) as unknown as FlowPublisher<R>;
-    },
-    peek: (cb) => {
-      connectable.peek(cb);
-      return createFlowPublisher(generator, connectable);
-    },
-    skipUntil: (predicate) => {
-      connectable.skipUntil(predicate);
-      return createFlowPublisher(generator, connectable);
-    },
-    takeWhile: (predicate) => {
-      connectable.takeWhile(predicate);
-      return createFlowPublisher(generator, connectable);
-    },
-    resumeOnError: (onError) => {
-      connectable.resumeOnError(onError);
-      return createFlowPublisher(generator, connectable);
-    },
-    chunk: (size) => {
-      connectable.chunk(size);
-      // deno-lint-ignore no-explicit-any
-      return createFlowPublisher(generator, connectable) as FlowPublisher<any>;
-    },
+    filter: (predicate) => next(connectable.filter(predicate)),
+    map: (mapper) => next(connectable.map(mapper)),
+    compose: (mapper) => next(connectable.compose(mapper)),
+    peek: (cb) => next(connectable.peek(cb)),
+    skipUntil: (predicate) => next(connectable.skipUntil(predicate)),
+    takeWhile: (predicate) => next(connectable.takeWhile(predicate)),
+    resumeOnError: (onError) => next(connectable.resumeOnError(onError)),
+    chunk: (size) => next(connectable.chunk(size)),
     pipe: (connectable) => {
       return Flowable.of(
         connectable.toIterable(
@@ -247,45 +219,24 @@ function createFlowPublisher<T>(
 
 function createFlowProcessor<S, T = S>(
   // deno-lint-ignore no-explicit-any
-  pipeables = new Array<Pipeable<any>>(),
+  pipeables: ReadonlyArray<Pipeable<any>> = [],
 ): FlowProcessor<S, T> {
-  const pipeablesCopy = pipeables.slice();
+  const next = <R>(
+    // deno-lint-ignore no-explicit-any
+    stage: Pipeable<any, any>,
+  ): FlowProcessor<S, R> => createFlowProcessor<S, R>([...pipeables, stage]);
 
   const connectable: FlowProcessor<S, T> = {
-    filter: (predicate) => {
-      pipeablesCopy.push(p.filter(predicate));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    map: <R>(mapper: (t: T, index: number) => Promise<R> | R) => {
-      pipeablesCopy.push(p.map(mapper));
-      return createFlowProcessor<S, R>(pipeablesCopy);
-    },
-    compose: <R>(mapper: (t: T, index: number) => AsyncGenerator<R>) => {
-      pipeablesCopy.push(p.compose(mapper));
-      return createFlowProcessor<S, R>(pipeablesCopy);
-    },
-    peek: (cb) => {
-      pipeablesCopy.push(p.peek(cb));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    skipUntil: (predicate) => {
-      pipeablesCopy.push(p.skipUntil(predicate));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    takeWhile: (predicate) => {
-      pipeablesCopy.push(p.takeWhile(predicate));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    resumeOnError: (onError) => {
-      pipeablesCopy.push(p.resumeOnError(onError));
-      return createFlowProcessor(pipeablesCopy);
-    },
-    chunk: (size) => {
-      pipeablesCopy.push(p.chunk(size));
-      return createFlowProcessor(pipeablesCopy);
-    },
+    filter: (predicate) => next(p.filter(predicate)),
+    map: (mapper) => next(p.map(mapper)),
+    compose: (mapper) => next(p.compose(mapper)),
+    peek: (cb) => next(p.peek(cb)),
+    skipUntil: (predicate) => next(p.skipUntil(predicate)),
+    takeWhile: (predicate) => next(p.takeWhile(predicate)),
+    resumeOnError: (onError) => next(p.resumeOnError(onError)),
+    chunk: (size) => next(p.chunk(size)),
     toIterable(input, options) {
-      return iterateWithPipelines(input, pipeablesCopy, options);
+      return iterateWithPipelines(input, pipeables, options);
     },
     async toArray(
       input: IterableLike<S>,
@@ -295,7 +246,7 @@ function createFlowProcessor<S, T = S>(
       for await (
         const item of iterateWithPipelines<S, T>(
           input,
-          pipeablesCopy,
+          pipeables,
           options,
           {
             throwOnCancellation: true,
@@ -308,7 +259,7 @@ function createFlowProcessor<S, T = S>(
     },
     async forEach(input: IterableLike<S>, cb, options) {
       for await (
-        const item of iterateWithPipelines(input, pipeablesCopy, options, {
+        const item of iterateWithPipelines(input, pipeables, options, {
           throwOnCancellation: true,
         })
       ) {
@@ -316,7 +267,7 @@ function createFlowProcessor<S, T = S>(
       }
     },
     async selectFirst(input, options) {
-      const gen = iterateWithPipelines(input, pipeablesCopy, options, {
+      const gen = iterateWithPipelines(input, pipeables, options, {
         throwOnCancellation: true,
       });
 
@@ -330,7 +281,7 @@ function createFlowProcessor<S, T = S>(
     async selectLast(input, options) {
       let lastItem: T | undefined;
       for await (
-        const item of iterateWithPipelines(input, pipeablesCopy, options, {
+        const item of iterateWithPipelines(input, pipeables, options, {
           throwOnCancellation: true,
         })
       ) {
@@ -343,7 +294,7 @@ function createFlowProcessor<S, T = S>(
         (async () => {
           try {
             for await (
-              const item of iterateWithPipelines(input, pipeablesCopy)
+              const item of iterateWithPipelines(input, pipeables)
             ) {
               if (subscriber.isCancelled) {
                 return;
@@ -363,7 +314,7 @@ function createFlowProcessor<S, T = S>(
 
 function iterateWithPipelines<S, T = S>(
   input: IterableLike<S>,
-  pipeables: Array<Pipeable<unknown>>,
+  pipeables: ReadonlyArray<Pipeable<unknown>>,
   options?: CancellationIterableOptionsExtended,
   defaults?: CancellationIterableOptions,
 ): AsyncGenerator<T> {

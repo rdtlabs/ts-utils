@@ -1,4 +1,6 @@
-import { assert, assertEquals, assertNotEquals } from "@std/assert";
+import { assert, assertEquals, assertNotEquals, assertRejects, assertThrows } from "@std/assert";
+import { encryptOnce } from "./encryptOnce.ts";
+import { EncryptionError } from "./types.ts";
 import { Secret } from './Secret.ts';
 
 Deno.test("Secret encrypt/decrypt", async () => {
@@ -67,4 +69,16 @@ Deno.test("Secret caching", async () => {
 
   assertNotEquals(secret1.toString(), secret3.toString());
   assertNotEquals(secret2.toString(), secret3.toString());
+});
+Deno.test("Secret rejects an empty key", async () => {
+  assertThrows(() => Secret.of(""), TypeError);
+  await assertRejects(() => encryptOnce("", { a: 1 }), Error);
+});
+
+Deno.test("Secret reports a key that cannot be imported", async () => {
+  // nothing awaits this one: it must not cause an unhandled rejection
+  Secret.of("é".repeat(8));
+
+  await assertRejects(() => Secret.of("пароль").encrypt("x"), EncryptionError);
+  await assertRejects(() => encryptOnce("é".repeat(8), { a: 1 }), Error);
 });

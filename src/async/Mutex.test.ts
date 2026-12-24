@@ -1,5 +1,6 @@
 
-import { assert, assertFalse } from "@std/assert";
+import { assert, assertFalse, assertRejects } from "@std/assert";
+import { Cancellable, CancellationError } from "../cancellation/index.ts";
 import { mutex } from "./Mutex.ts";
 import { WaitGroup } from "./WaitGroup.ts";
 import { delay } from "./delay.ts";
@@ -54,3 +55,17 @@ Deno.test("Mutex wait/unlock test", async () => {
   await wg.wait();
 });
 
+
+Deno.test("Mutex stays usable when cancel and unlock share a tick", async () => {
+  const m = mutex();
+  await m.lock();
+  const cancellation = Cancellable.create();
+  const waiting = m.lock(cancellation.token);
+
+  cancellation.cancel();
+  m.unlock();
+
+  await assertRejects(() => waiting, CancellationError);
+  assertFalse(m.isLocked);
+  assert(m.tryLock());
+});

@@ -163,3 +163,23 @@ Deno.test("fromObservable buffer error test", async () => {
     clearTimeout(timerId);
   }
 });
+for (const error of [new Error("boom"), ""]) {
+  Deno.test(`fromObservable gives a waiting reader the source error (${typeof error})`, async () => {
+    let subscriber!: Subscriber<number>;
+    const it = fromObservable<number>({
+      subscribe: (s) => {
+        subscriber = s as Subscriber<number>;
+        return () => {};
+      },
+    })[Symbol.asyncIterator]();
+
+    const outcome = it.next().then(
+      () => "resolved",
+      (e: unknown) => ({ rejectedWith: e }),
+    );
+    subscriber.error!(error as Error);
+
+    assertEquals(await outcome, { rejectedWith: error });
+    assertEquals(await it.return!(), { done: true, value: undefined });
+  });
+}

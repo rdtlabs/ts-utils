@@ -1,4 +1,5 @@
-import { assert, assertFalse } from "@std/assert";
+import { assert, assertEquals, assertFalse, assertRejects } from "@std/assert";
+import { Cancellable, CancellationError } from "../cancellation/index.ts";
 import { semaphore, Semaphore } from "./Semaphore.ts";
 import { WaitGroup } from "./WaitGroup.ts";
 import { delay } from "./delay.ts";
@@ -51,4 +52,32 @@ Deno.test("Semaphore wait test", async () => {
   sig.notify();
 
   await wg.wait();
+});
+Deno.test("Semaphore keeps the permit when cancel precedes release in one tick", async () => {
+  const sema = semaphore(1);
+  await sema.acquire();
+  const cancellation = Cancellable.create();
+  const waiting = sema.acquire(cancellation.token);
+
+  cancellation.cancel();
+  assertEquals(sema.waiters(), 0);
+  sema.release();
+
+  await assertRejects(() => waiting, CancellationError);
+  assertEquals(sema.permits(), 1);
+});
+
+Deno.test("Semaphore waiter keeps its permit when release precedes cancel in one tick", async () => {
+  const sema = semaphore(1);
+  await sema.acquire();
+  const cancellation = Cancellable.create();
+  const waiting = sema.acquire(cancellation.token);
+
+  sema.release();
+  cancellation.cancel();
+
+  await waiting;
+  assertEquals(sema.permits(), 0);
+  sema.release();
+  assertEquals(sema.permits(), 1);
 });

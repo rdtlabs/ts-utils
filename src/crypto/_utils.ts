@@ -1,4 +1,3 @@
-import { Errors } from "../errors/errors.ts";
 import type { EncryptedData, EncryptionSource } from "./types.ts";
 
 export const __keyLength = 32;
@@ -61,6 +60,10 @@ export function __stringToCryptoKey(
   keyUsages?: KeyUsage[],
   extractable?: boolean,
 ): Promise<CryptoKey> {
+  if (secret.length === 0) {
+    throw new TypeError("Key must not be empty");
+  }
+
   algorithm ??= { name: "AES-GCM" };
   keyUsages ??= ["encrypt", "decrypt"];
   extractable ??= true;
@@ -88,16 +91,14 @@ export function __stringToCryptoKey(
 
   const encoder = new TextEncoder();
   const stringBytes = encoder.encode(ensure64CharKeyFromKey(secret));
-  return new Promise<CryptoKey>((resolve) => {
-    globalThis.crypto.subtle.importKey(
-      "raw",
-      stringBytes,
-      algorithm,
-      extractable,
-      keyUsages,
-    )
-      .then(resolve)
-      .catch((e) => Errors.resolve(e, "Failed to create key"));
+  return globalThis.crypto.subtle.importKey(
+    "raw",
+    stringBytes,
+    algorithm,
+    extractable,
+    keyUsages,
+  ).catch((e) => {
+    throw new Error("Failed to create key", { cause: e });
   });
 }
 

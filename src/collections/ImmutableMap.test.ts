@@ -271,3 +271,16 @@ Deno.test("chained immutable operations produce correct results", () => {
   assertEquals(result.get("c"), 30);
   assertEquals(result.get("d"), 40);
 });
+
+Deno.test("ImmutableMap is not changed by reusing its builder", () => {
+  const builder = ImmutableMap.builder<string, number>().set("a", 1);
+  const first = builder.build();
+  const second = builder.set("b", 2).build();
+  const third = builder.delete("a").build();
+  builder.setAll([["c", 3]]);
+
+  assertEquals([...first], [["a", 1]]);
+  assertEquals([...second], [["a", 1], ["b", 2]]);
+  assertEquals([...third], [["b", 2]]);
+  assertEquals(builder.size, 2);
+});

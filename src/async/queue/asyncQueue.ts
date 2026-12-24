@@ -146,6 +146,9 @@ export function asyncQueue<T>(
       _state = STATE_CLOSED;
       if (err) {
         _onClose ??= new Deferred<void>();
+        // onClose() may never be called, so mark the rejection as handled;
+        // callers of onClose() still receive the error
+        _onClose.promise.catch(() => {});
         _onClose.reject(err);
       } else {
         _onClose?.resolve();

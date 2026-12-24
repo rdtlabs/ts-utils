@@ -32,6 +32,9 @@ export class Secret {
     dispose: () => void,
   ) {
     this.#key = key;
+    // An invalid key is reported by encrypt/decrypt; without this it would also
+    // be an unhandled rejection when it fails before either is called.
+    key.catch(() => {});
     this.#dispose = dispose;
   }
 
@@ -66,6 +69,7 @@ export class Secret {
    * If a Secret instance with the same key does not exist, it creates a new instance and adds it to the internal keys map.
    * @param key - The key used to create the Secret instance.
    * @returns A Secret instance.
+   * @throws {TypeError} If the key is empty.
    */
   static of(key: string): Secret {
     const hashId = new Md5()

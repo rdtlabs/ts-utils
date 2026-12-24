@@ -93,22 +93,15 @@ function getArgs<T>(args: any[]) {
     };
   }
 
-  const bufferOptions = {
-    bufferSize: args[1]?.bufferSize ?? defaultBufferOptions.bufferSize,
-    bufferStrategy: args[1]?.bufferStrategy ??
-      defaultBufferOptions.bufferStrategy,
-    cancellationToken: args[1]?.cancellationToken,
-  } as BufferOptions<T>;
+  // copy, so the caller's options stay intact and reusable
+  const { bufferSize, bufferStrategy, cancellationToken, ...options } =
+    (args[1] ?? {}) as Exclude<EventOptions<T>, boolean>;
 
-  // deno-lint-ignore no-explicit-any
-  const options = ((o: any) => {
-    if (o) {
-      delete o.bufferSize;
-      delete o.bufferStrategy;
-      delete o.cancellationToken;
-    }
-    return o as AddEventListenerOptions;
-  })(args[1]);
+  const bufferOptions = {
+    bufferSize: bufferSize ?? defaultBufferOptions.bufferSize,
+    bufferStrategy: bufferStrategy ?? defaultBufferOptions.bufferStrategy,
+    cancellationToken,
+  } as BufferOptions<T>;
 
   return {
     type,

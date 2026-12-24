@@ -296,3 +296,16 @@ Deno.test("chained immutable operations produce correct results", () => {
   assertEquals(result.has(40), true);
   assertEquals(result.has(60), true);
 });
+
+Deno.test("ImmutableSet is not changed by reusing its builder", () => {
+  const builder = ImmutableSet.builder<number>().add(1);
+  const first = builder.build();
+  const second = builder.add(2).build();
+  const third = builder.delete(1).build();
+  builder.addAll([3]);
+
+  assertEquals([...first], [1]);
+  assertEquals([...second], [1, 2]);
+  assertEquals([...third], [2]);
+  assertEquals(builder.size, 2);
+});

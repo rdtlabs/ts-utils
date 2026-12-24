@@ -349,3 +349,10 @@ Deno.test("AsyncQueue isFull test", async () => {
 
   await queue.onClose();
 });
+Deno.test("AsyncQueue close with an error and no onClose caller is not unhandled", async () => {
+  const queue = asyncQueue<number>();
+  queue.close(new Error("forced error"));
+  // an unhandled rejection would fail the test run here
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await assertRejects(() => queue.onClose(), Error, "forced error");
+});

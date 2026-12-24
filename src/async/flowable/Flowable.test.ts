@@ -1,4 +1,4 @@
-import { assert, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { asyncQueue } from "../queue/asyncQueue.ts";
 import { Flowable } from "./Flowable.ts";
 import { CountingEvent } from "../fromEvent.test.ts";
@@ -515,4 +515,26 @@ Deno.test("flowable selectLast single test", async () => {
     .selectLast();
 
   assert(result.else(-1) === 1);
+});
+
+Deno.test("flowable publisher operators do not change their source", async () => {
+  const base = Flowable.of([1, 2, 3, 4]);
+  const even = base.filter((x) => x % 2 === 0);
+  const times10 = base.map((x) => x * 10);
+  const chunked = base.chunk(3);
+
+  assertEquals(await even.toArray(), [2, 4]);
+  assertEquals(await times10.toArray(), [10, 20, 30, 40]);
+  assertEquals(await chunked.toArray(), [[1, 2, 3], [4]]);
+  assertEquals(await base.toArray(), [1, 2, 3, 4]);
+});
+
+Deno.test("flowable processor operators do not change their source", async () => {
+  const base = Flowable.of<number>();
+  const doubled = base.map((x) => x * 2);
+  const plusOne = doubled.map((x) => x + 1);
+
+  assertEquals(await base.toArray([1, 2]), [1, 2]);
+  assertEquals(await doubled.toArray([1, 2]), [2, 4]);
+  assertEquals(await plusOne.toArray([1, 2]), [3, 5]);
 });

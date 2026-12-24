@@ -56,3 +56,14 @@ export class CountingEvent extends Event {
     super("CountingEvent");
   }
 }
+Deno.test("fromEvent leaves the caller's options unchanged", () => {
+  const options = Object.freeze({
+    bufferSize: 4,
+    bufferStrategy: "fixed" as const,
+    cancellationToken: Cancellable.create().token,
+    passive: true,
+  });
+  const before = { ...options };
+  fromEvent<CountingEvent>("CountingEvent", options)[Symbol.dispose]();
+  assertEquals(Object.keys(options), Object.keys(before));
+});
