@@ -100,7 +100,7 @@ async function* cancellableIterable<T>(
   let interrupt: (reason: Error) => void = () => {};
   const unregister = cancellation.register((t) => {
     interrupt(reasonOf(t));
-    close(); // at once, so that a waiting read cannot take an item any more
+    void close(); // at once, so that a waiting read cannot take an item any more
   });
 
   let read = () => it.next();
@@ -160,7 +160,7 @@ function raceCancellation<T>(
 
   if (cancellation.isCancelled) {
     // nobody will see these results, so a rejection must not go unhandled
-    Promise.allSettled(promises);
+    void Promise.allSettled(promises);
     return Promise.reject(reasonOf(cancellation));
   }
 

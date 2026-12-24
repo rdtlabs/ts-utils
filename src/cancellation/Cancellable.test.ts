@@ -91,9 +91,13 @@ Deno.test("Cancellation Controller cancelAfter test", async () => {
   const controller = Cancellable.create();
   const currentTime = Date.now();
 
-  await controller.cancelAfter(10);
+  const cancelled = controller.cancelAfter(10);
+  assert(!controller.token.isCancelled);
+  await cancelled;
 
-  assert(Date.now() - currentTime < 20);
+  assert(controller.token.isCancelled);
+  // no upper limit, a busy machine may run the timer late; both clocks round
+  assert(Date.now() - currentTime >= 9);
 });
 
 Deno.test("Cancellation timeout dispose test", async () => {

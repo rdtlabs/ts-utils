@@ -97,7 +97,7 @@ export function fromObservable<T>(
     returnValue = value;
     releaseSource();
     buffer.close(); // drops unread items
-    closeIterator(items);
+    void closeIterator(items);
   };
 
   const subscriber = {

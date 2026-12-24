@@ -75,7 +75,7 @@ export function createPool(options?: WorkerPoolOptions): WithdrawablePool {
     }
 
     const withdraw = queue.add(runnable);
-    runNext();
+    void runNext();
     return withdraw;
   }
 

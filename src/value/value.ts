@@ -301,7 +301,8 @@ function fingerprint(value: unknown): string {
   }
 
   const props = value as Record<string, unknown>;
-  return Object.keys(props).sort()
+  // Not localeCompare, which can treat different keys as equal
+  return Object.keys(props).sort((a, b) => a < b ? -1 : 1)
     .map((key) => `${key}=${fingerprint(props[key])}`).join();
 }
 
