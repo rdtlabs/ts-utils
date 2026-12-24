@@ -1,6 +1,7 @@
 import { CancellationError } from "../cancellation/CancellationError.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import { Errors } from "../errors/errors.ts";
+import { closeIterator } from "./closeIterator.ts";
 
 /**
  * A collection of utility functions for working with Promises.
@@ -9,47 +10,18 @@ import { Errors } from "../errors/errors.ts";
 export const Promises = Object.freeze({
   cancellableIterable,
   cancellable: async (p, c) => {
-    const tpl = createCancellablePromise(c);
-    if (tpl === undefined) {
-      return await (p instanceof Promise ? p : p());
+    if (p instanceof Promise) {
+      return await raceCancellation([p], c);
     }
 
-    if (!tpl.cancellable) {
-      throw tpl.error;
+    if (c?.isCancelled) {
+      throw reasonOf(c);
     }
 
-    try {
-      return await Promise.race([
-        tpl.cancellable,
-        p instanceof Promise ? p : p(),
-      ]);
-    } catch (e) {
-      tpl.unregister();
-      throw e;
-    }
+    return await raceCancellation([p()], c);
   },
 
-  race: (p, c) => {
-    if (p.length === 0) {
-      return c?.isCancelled === true
-        ? Promises.reject(c.reason)
-        : Promise.race(p); // defer to default logic
-    }
-
-    const tpl = createCancellablePromise(c);
-    if (tpl === undefined) {
-      return Promise.race(p);
-    }
-
-    if (!tpl.cancellable) {
-      return Promises.reject(tpl.error);
-    }
-
-    return Promise.race([
-      tpl.cancellable,
-      ...p.map((p) => p.finally(tpl.unregister)),
-    ]);
-  },
+  race: (p, c) => raceCancellation(p, c),
 
   reject: (reason: unknown, altMessage?: string) => {
     return Promise.reject(Errors.resolve(reason, altMessage));
@@ -110,65 +82,85 @@ async function* cancellableIterable<T>(
   iterable: AsyncGenerator<T> | AsyncIterable<T>,
   cancellation?: CancellationToken,
 ): AsyncGenerator<T> {
-  const tpl = createCancellablePromise<T>(cancellation);
-  if (tpl === undefined) {
+  if (!cancellation || cancellation.state === "none") {
     return yield* iterable as AsyncGenerator<T>;
   }
 
-  if (!tpl.cancellable) {
-    throw tpl.error;
+  if (cancellation.isCancelled) {
+    throw reasonOf(cancellation);
   }
 
-  try {
-    const it = iterable[Symbol.asyncIterator]();
-    do {
-      const { done, value } = await Promise.race([
-        tpl.cancellable,
-        it.next(),
-      ]);
+  const it = iterable[Symbol.asyncIterator]();
+  let sourceFinished = false;
+  let closing: Promise<void> | undefined;
+  const close = () => closing ??= closeIterator(it);
 
-      if (done) {
-        break;
-      }
-
-      yield value;
-    } while (true);
-  } finally {
-    tpl.unregister();
-  }
-}
-
-function createCancellablePromise<T>(
-  cancellation?: CancellationToken,
-): undefined | Maybe<T> {
-  if (!cancellation || cancellation.state === "none") {
-    return undefined;
-  }
-
-  if (cancellation.isCancelled === true) {
-    return {
-      error: cancellation.reason ?? new CancellationError(cancellation),
-    };
-  }
-
-  let cancel!: (token: CancellationToken) => void;
-  const cancellable = new Promise<never>((_, reject) => {
-    cancel = (token) => {
-      reject(token.reason ?? new CancellationError(token));
-    };
+  // One listener serves every read. Racing each read against a single
+  // long-lived promise would retain memory for every item.
+  let interrupt: (reason: Error) => void = () => {};
+  const unregister = cancellation.register((t) => {
+    interrupt(reasonOf(t));
+    close(); // at once, so that a waiting read cannot take an item any more
   });
 
-  const unregister = cancellation.register(cancel);
-  return {
-    cancellable,
-    unregister,
-  };
+  try {
+    while (true) {
+      // check before reading, so that no item is taken and then dropped
+      if (cancellation.isCancelled) {
+        throw reasonOf(cancellation);
+      }
+
+      const result = await new Promise<IteratorResult<T>>((resolve, reject) => {
+        interrupt = reject;
+        it.next().then(resolve, (e) => {
+          sourceFinished = true;
+          reject(e);
+        });
+      });
+
+      if (result.done) {
+        sourceFinished = true;
+        return;
+      }
+
+      yield result.value;
+    }
+  } finally {
+    unregister();
+    if (!sourceFinished) {
+      const closed = close();
+      // A generator queues return() behind a pending next(), so waiting for it
+      // after a cancellation could hang
+      await (cancellation.isCancelled ? undefined : closed);
+    }
+  }
 }
 
-type Maybe<T, E extends Error = Error> = {
-  cancellable: Promise<never>;
-  unregister: () => void;
-} | {
-  cancellable?: undefined;
-  error: E;
-};
+/**
+ * Settles with the first promise to settle, or rejects when the token is cancelled.
+ */
+function raceCancellation<T>(
+  promises: Promise<T>[],
+  cancellation?: CancellationToken,
+): Promise<T> {
+  if (!cancellation || cancellation.state === "none") {
+    return Promise.race(promises);
+  }
+
+  if (cancellation.isCancelled) {
+    // nobody will see these results, so a rejection must not go unhandled
+    Promise.allSettled(promises);
+    return Promise.reject(reasonOf(cancellation));
+  }
+
+  let unregister!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    unregister = cancellation.register((t) => reject(reasonOf(t)));
+  });
+
+  return Promise.race([cancelled, ...promises]).finally(unregister);
+}
+
+function reasonOf(cancellation: CancellationToken): Error {
+  return cancellation.reason ?? new CancellationError(cancellation);
+}

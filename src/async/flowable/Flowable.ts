@@ -1,5 +1,8 @@
 import type { BufferStrategyOptions } from "../../buffer/BufferLike.ts";
-import type { CancellationToken } from "../../cancellation/CancellationToken.ts";
+import type {
+  CancellationController,
+  CancellationToken,
+} from "../../cancellation/CancellationToken.ts";
 import type { FlowProcessor } from "./FlowProcessor.ts";
 import type { FlowPublisher } from "./FlowPublisher.ts";
 import type { IterableLike } from "../IterableLike.ts";
@@ -10,9 +13,11 @@ import {
   type CancellationIterableOptionsExtended,
 } from "../../cancellation/CancellationIterableOptions.ts";
 import { cancellableIterable } from "../../cancellation/cancellableIterable.ts";
+import { createCancellation } from "../../cancellation/createCancellation.ts";
+import { closeIterator } from "../closeIterator.ts";
 import { createObservable } from "../createObservable.ts";
 import { type EventOptions, fromEvent } from "../fromEvent.ts";
-import { fromIterableLike } from "../fromIterableLike.ts";
+import { toAsyncIterable } from "../fromIterableLike.ts";
 import { fromObservable } from "../fromObservable.ts";
 import { Maybe } from "../../Maybe.ts";
 import { Pipeable } from "../pipeable/Pipeable.ts";
@@ -124,7 +129,7 @@ export const Flowable = Object.freeze({
       throw new Error("Invalid iterable like input type");
     }
 
-    return createFlowPublisher<T>(() => fromIterableLike<T>(it));
+    return createFlowPublisher<T>(() => toAsyncIterable<T>(it));
   },
   concat<T>(...sources: FlowPublisher<T>[]): FlowPublisher<T> {
     return createFlowPublisher<T>(async function* () {
@@ -151,14 +156,14 @@ export const Flowable = Object.freeze({
 }) as Flowable;
 
 function createFlowPublisher<T>(
-  generator: () => AsyncGenerator<T>,
+  generator: () => AsyncIterable<T>,
   // deno-lint-ignore no-explicit-any
   connectable: FlowProcessor<any, T> = createFlowProcessor<T>(),
 ): FlowPublisher<T> {
   const next = <R>(processor: FlowProcessor<unknown, R>): FlowPublisher<R> =>
     // the generator feeds the first stage, so its type is not the output type
     createFlowPublisher<R>(
-      generator as unknown as () => AsyncGenerator<R>,
+      generator as unknown as () => AsyncIterable<R>,
       processor,
     );
 
@@ -290,11 +295,14 @@ function createFlowProcessor<S, T = S>(
       return Maybe.of(lastItem);
     },
     toObservable: (input): Observable<T> => {
-      return createObservable<T>((subscriber) => {
+      let controller: CancellationController;
+      const observable = createObservable<T>((subscriber) => {
+        controller = createCancellation();
+        const { token } = controller;
         (async () => {
           try {
             for await (
-              const item of iterateWithPipelines(input, pipeables)
+              const item of iterateWithPipelines(input, pipeables, token)
             ) {
               if (subscriber.isCancelled) {
                 return;
@@ -307,6 +315,17 @@ function createFlowProcessor<S, T = S>(
           }
         })();
       });
+
+      return {
+        subscribe: (subscriber) => {
+          const unsubscribe = observable.subscribe(subscriber);
+          const { cancel } = controller;
+          return () => {
+            unsubscribe();
+            cancel(); // withdraws a read that is still waiting for the source
+          };
+        },
+      };
     },
   };
   return connectable;
@@ -318,8 +337,53 @@ function iterateWithPipelines<S, T = S>(
   options?: CancellationIterableOptionsExtended,
   defaults?: CancellationIterableOptions,
 ): AsyncGenerator<T> {
+  const resolved = CancellationIterableOptions.from(options, defaults);
+  const { token } = resolved;
+  const source = token && token.state !== "none"
+    ? closeOnCancel(toAsyncIterable(input), token)
+    : input;
+
   return cancellableIterable(
-    Pipeable.toIterable(input, ...pipeables),
-    CancellationIterableOptions.from(options, defaults),
+    Pipeable.toIterable<S, T>(source, ...pipeables),
+    resolved,
   );
+}
+
+/**
+ * Closes the source as soon as the token is cancelled. The stages between the
+ * source and the consumer are generators, which cannot be closed while they
+ * wait for a read, so the source has to be closed directly.
+ */
+async function* closeOnCancel<T>(
+  source: AsyncIterable<T>,
+  token: CancellationToken,
+): AsyncGenerator<T> {
+  const it = source[Symbol.asyncIterator]() as AsyncGenerator<T>;
+  let isClosed = false;
+  const guarded = {
+    [Symbol.asyncIterator]: () => guarded,
+    next: () => it.next(),
+    return: async (value?: unknown) => {
+      if (!isClosed) {
+        isClosed = true;
+        await it.return?.(value);
+      }
+      return { done: true, value };
+    },
+    // errors from later stages are offered to the source, if it takes them
+    ...(it.throw && { throw: (e: unknown) => it.throw(e) }),
+  } as AsyncGenerator<T>;
+
+  const unregister = token.register(() => closeIterator(guarded));
+  try {
+    if ("throw" in guarded) {
+      yield* guarded;
+    } else {
+      for await (const item of guarded as AsyncIterable<T>) {
+        yield item;
+      }
+    }
+  } finally {
+    unregister();
+  }
 }

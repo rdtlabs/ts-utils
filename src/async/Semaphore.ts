@@ -39,7 +39,7 @@ export interface Semaphore extends WaitHandle {
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import type { WaitHandle } from "./WaitHandle.ts";
 import { CancellationError } from "../cancellation/CancellationError.ts";
-import { CancellationInput } from "../cancellation/cancellationInput.ts";
+import { withCancellation } from "../cancellation/cancellationInput.ts";
 import type { TimeoutInput } from "../types.ts";
 
 /**
@@ -146,7 +146,7 @@ export function semaphore(permits: number): Semaphore {
         return this.acquire();
       }
 
-      return this.acquire(CancellationInput.of(arg));
+      return withCancellation(arg, (token) => this.acquire(token));
     },
   } as Semaphore;
 }

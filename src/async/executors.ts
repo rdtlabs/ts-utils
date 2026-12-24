@@ -1,6 +1,9 @@
 import type { Callable, ErrorLike } from "../types.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
-import { CancellationInput } from "../cancellation/cancellationInput.ts";
+import {
+  type CancellationInput,
+  withCancellation,
+} from "../cancellation/cancellationInput.ts";
 import { JobPool } from "./JobPool.ts";
 import { Promises } from "./Promises.ts";
 import type { ConcurrentExecutor, Executor } from "./executor.ts";
@@ -104,22 +107,19 @@ export const executors = Object.freeze({
   } as Executor,
 
   invoke: (callable, cancellationInput) => {
-    const token = CancellationInput.of(cancellationInput);
-    if (token?.isCancelled === true) {
-      return Promises.reject(Errors.resolve(token.reason));
-    }
+    return withCancellation(cancellationInput, (token) => {
+      if (token.isCancelled) {
+        return Promises.reject(Errors.resolve(token.reason));
+      }
 
-    try {
       return Promises.cancellable(
         () => {
           const value = callable();
           return value instanceof Promise ? value : Promise.resolve(value);
         },
-        CancellationInput.of(cancellationInput),
+        token,
       );
-    } catch (error) {
-      return Promises.reject(error);
-    }
+    });
   },
 
   invokeOn: (callable, executor, cancellation) => {
@@ -180,11 +180,11 @@ export const executors = Object.freeze({
   ) => Promise<T>;
 };
 
-const __invokeWithCancellation = <T = void>(
+const __invoke = <T = void>(
   callable: Callable<T | PromiseLike<T>>,
   resolve: (value: T | PromiseLike<T>) => void,
   reject: (reason: ErrorLike) => void,
-  cancellationToken?: CancellationToken,
+  cancellationInput?: CancellationInput,
 ): void => {
   try {
     const result = callable();
@@ -195,42 +195,16 @@ const __invokeWithCancellation = <T = void>(
       : Promise.resolve(result);
 
     // Handle the promise resolution - no need to return since we're using callbacks
-    Promises
-      .cancellable(promise, cancellationToken)
-      .then(resolve, (error) => {
-        // Use second parameter of then() instead of catch() to avoid creating another microtask
-        reject(Errors.resolve(error));
-      });
+    withCancellation(
+      cancellationInput,
+      (token) => Promises.cancellable(promise, token),
+    ).then(resolve, (error) => {
+      // Use second parameter of then() instead of catch() to avoid creating another microtask
+      reject(Errors.resolve(error));
+    });
   } catch (error) {
     reject(Errors.resolve(error));
   }
-};
-
-function __invokeOnWithCancellation<T>(
-  callable: Callable<T | PromiseLike<T>>,
-  executor: Executor,
-  cancellationToken?: CancellationToken,
-): Promise<T> {
-  // Execute the callable on the executor and return its promise directly
-  // The executor.execute() already handles the promise resolution/rejection
-  return executor.execute(
-    () => executors.invoke(callable, cancellationToken),
-    cancellationToken,
-  );
-}
-
-const __invoke = <T = void>(
-  callable: Callable<T | PromiseLike<T>>,
-  resolve: (value: T | PromiseLike<T>) => void,
-  reject: (reason: ErrorLike) => void,
-  cancellationInput?: CancellationInput,
-): void => {
-  return __invokeWithCancellation(
-    callable,
-    resolve,
-    reject,
-    CancellationInput.of(cancellationInput),
-  );
 };
 
 function __invokeOn<T>(
@@ -240,9 +214,8 @@ function __invokeOn<T>(
 ): Promise<T> {
   // Execute the callable on the executor and return its promise directly
   // The executor.execute() already handles the promise resolution/rejection
-  return __invokeOnWithCancellation(
-    callable,
-    executor,
-    CancellationInput.of(deadline),
+  return withCancellation(
+    deadline,
+    (token) => executor.execute(() => executors.invoke(callable, token), token),
   );
 }

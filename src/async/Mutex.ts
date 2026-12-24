@@ -59,11 +59,11 @@ export function mutex(): Mutex {
   return {
     /**
      * Acquires the lock, potentially blocking the current operation until the lock is available.
-     * @param args Optional arguments to pass to the underlying semaphore's acquire method.
+     * @param args Optional arguments to pass to the underlying semaphore's wait method.
      * @returns A promise that resolves when the lock is acquired.
      */
     // deno-lint-ignore no-explicit-any
-    wait: (...args: any[]) => sem.acquire(...args),
+    wait: (...args: any[]) => sem.wait(...args),
 
     /**
      * Attempts to acquire the lock without blocking.

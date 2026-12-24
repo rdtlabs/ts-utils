@@ -3,7 +3,10 @@ import { WorkerPool } from "./workerpool/WorkerPool.ts";
 import { deferred } from "./Deferred.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import { Promises } from "./Promises.ts";
-import { CancellationInput } from "../cancellation/cancellationInput.ts";
+import {
+  type CancellationInput,
+  withCancellation,
+} from "../cancellation/cancellationInput.ts";
 
 /**
  * Represents a job that can be executed asynchronously.
@@ -109,26 +112,27 @@ export function jobPool(options?: {
       return pool.isFull;
     },
     submit: <T>(job: Job<T>, cancellationInput?: CancellationInput) => {
-      const cancellation = CancellationInput.of(cancellationInput);
-      if (cancellation?.isCancelled === true) {
-        return Promise.reject(cancellation.reason);
-      }
+      return withCancellation(cancellationInput, (cancellation) => {
+        if (cancellation.isCancelled) {
+          return Promise.reject(cancellation.reason);
+        }
 
-      const controller = deferred<T>();
-      const wrapped = wrap(job, cancellation);
-      pool.submit(
-        Object.assign(
-          async () => {
-            try {
-              controller.resolve(await wrapped());
-            } catch (error) {
-              controller.reject(error);
-            }
-          },
-          { job },
-        ),
-      );
-      return controller.promise;
+        const controller = deferred<T>();
+        const wrapped = wrap(job, cancellation);
+        pool.submit(
+          Object.assign(
+            async () => {
+              try {
+                controller.resolve(await wrapped());
+              } catch (error) {
+                controller.reject(error);
+              }
+            },
+            { job },
+          ),
+        );
+        return controller.promise;
+      });
     },
   };
 
@@ -137,17 +141,9 @@ export function jobPool(options?: {
 
 function wrap<T>(
   job: Job<T>,
-  cancellationInput?: CancellationInput,
+  cancellation: CancellationToken,
 ): Job<T> {
-  const cancellation = CancellationInput.of(cancellationInput);
-  return wrapToken(job, cancellation);
-}
-
-function wrapToken<T>(
-  job: Job<T>,
-  cancellation?: CancellationToken,
-): Job<T> {
-  if (!cancellation || cancellation.state === "none") {
+  if (cancellation.state === "none") {
     return job;
   }
 

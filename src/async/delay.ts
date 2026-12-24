@@ -2,6 +2,7 @@ import { DeadlineExceededError } from "../deadline.ts";
 import { DisposedError } from "../DisposedError.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import { Errors } from "../errors/errors.ts";
+import { startTimer } from "../timer.ts";
 import { TimeoutInput } from "../types.ts";
 
 /**
@@ -16,7 +17,7 @@ export function delay(
   cancellationToken?: CancellationToken,
 ): Promise<void> & Disposable {
   let rej!: (reason: unknown) => void;
-  let id!: ReturnType<typeof setTimeout>;
+  let stopTimer: (() => void) | undefined;
   let unregister: (() => void) | undefined;
   const promise = new Promise<void>((resolve, reject) => {
     if (cancellationToken?.isCancelled === true) {
@@ -24,10 +25,10 @@ export function delay(
       return;
     }
 
-    id = setTimeout(() => {
+    stopTimer = startTimer(() => {
       resolve();
       unregister?.();
-    }, Math.max(0, delayMillis));
+    }, delayMillis);
 
     rej = reject;
     if (!cancellationToken || cancellationToken.state === "none") {
@@ -35,16 +36,14 @@ export function delay(
     }
 
     unregister = cancellationToken.register(() => {
-      clearTimeout(id);
+      stopTimer?.();
       reject(Errors.resolve(cancellationToken.reason));
     });
   });
 
   return Object.defineProperty(promise, Symbol.dispose, {
     value: () => {
-      if (id !== undefined) {
-        clearTimeout(id);
-      }
+      stopTimer?.();
       rej?.(new DisposedError());
       unregister?.();
     },

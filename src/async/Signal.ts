@@ -1,6 +1,6 @@
 import type { WaitHandle } from "./WaitHandle.ts";
 import { Promises } from "./Promises.ts";
-import { CancellationInput } from "../cancellation/cancellationInput.ts";
+import { withCancellation } from "../cancellation/cancellationInput.ts";
 import type { CancellationToken } from "../cancellation/CancellationToken.ts";
 import type { TimeoutInput } from "../types.ts";
 
@@ -139,9 +139,9 @@ export function signal(initialState: SignalState = false): Signal {
 
       // Wrap with cancellation support
       // Use the current promise directly instead of promise.then() to avoid extra microtask
-      return Promises.cancellable(
-        promise,
-        CancellationInput.of(arg),
+      return withCancellation(
+        arg,
+        (token) => Promises.cancellable(promise, token),
       );
     },
   };

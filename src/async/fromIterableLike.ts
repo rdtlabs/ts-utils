@@ -47,3 +47,18 @@ async function* iterate<T>(it: Iterable<T>) {
     yield await value;
   }
 }
+
+/**
+ * Returns async iterables unchanged and converts anything else with
+ * {@linkcode fromIterableLike}. Use it where the source may have to be closed
+ * during a read: a wrapping generator would hold `return()` back until the
+ * read completes.
+ */
+export function toAsyncIterable<T>(
+  iterable: IterableLike<T>,
+): AsyncIterable<T> {
+  return typeof iterable === "object" && iterable !== null &&
+      Symbol.asyncIterator in iterable
+    ? iterable
+    : fromIterableLike(iterable);
+}

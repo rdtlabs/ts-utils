@@ -1,4 +1,4 @@
-import { fromIterableLike } from "../async/fromIterableLike.ts";
+import { toAsyncIterable } from "../async/fromIterableLike.ts";
 import type { IterableLike } from "../async/IterableLike.ts";
 import { Promises } from "../async/Promises.ts";
 import type { Callable, ErrorLike, TimeoutInput } from "../types.ts";
@@ -14,7 +14,10 @@ import { cancelledToken } from "./cancelledToken.ts";
 import { combineTokens } from "./combineTokens.ts";
 import { createCancellation } from "./createCancellation.ts";
 import { fromCancellation } from "./fromCancellation.ts";
-import { CancellationInput } from "./cancellationInput.ts";
+import {
+  type CancellationInput,
+  withCancellation,
+} from "./cancellationInput.ts";
 import type { CancellationError } from "./CancellationError.ts";
 import type { CancellationIterableOptions } from "./CancellationIterableOptions.ts";
 import type { CancellationOptions } from "./CancellationOptions.ts";
@@ -49,7 +52,7 @@ export const Cancellable = Object.freeze({
     // deno-lint-ignore no-explicit-any
     options?: any,
   ) => {
-    return cancellableIterable(fromIterableLike(iterable), options);
+    return cancellableIterable(toAsyncIterable(iterable), options);
   },
   isToken: (cancellation: unknown): cancellation is CancellationToken => {
     return __isToken(cancellation);
@@ -59,9 +62,10 @@ export const Cancellable = Object.freeze({
     cancellation?: CancellationInput,
   ) => {
     try {
-      return Promises.cancellable(
-        Promise.resolve(callable()),
-        CancellationInput.of(cancellation),
+      const promise = Promise.resolve(callable());
+      return withCancellation(
+        cancellation,
+        (token) => Promises.cancellable(promise, token),
       );
     } catch (error) {
       return Promises.reject(error);

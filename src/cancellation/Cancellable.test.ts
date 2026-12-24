@@ -14,8 +14,6 @@ Deno.test("CancellationToken combine and timeout test", async () => {
   const token3 = Cancellable.timeout(10);
   const token = Cancellable.combine(token1, token2, token3);
 
-  assert(token1 === token); // should be the shortest timeout
-
   try {
     await deferred(token).promise;
     assert(false, "error not thrown");

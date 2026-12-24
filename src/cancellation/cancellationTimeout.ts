@@ -3,8 +3,7 @@ import { __createToken } from "./_utils.ts";
 import { TimeoutInput } from "../types.ts";
 import { DisposedError } from "../DisposedError.ts";
 import type { Deadline } from "../deadline.ts";
-
-const timeoutSym: unique symbol = Symbol("Symbol.CancellationTimeout");
+import { startTimer } from "../timer.ts";
 
 /**
  * Creates a cancellation token with a timeout.
@@ -43,29 +42,13 @@ export function cancellationTimeout(timeoutInput: TimeoutInput): CancellationTok
   const derivedTimeout = TimeoutInput.deriveTimeout(timeoutInput);
   const abortController = new AbortController();
   const cancellation = __createToken(abortController.signal, {
-    [timeoutSym]: derivedTimeout,
     [Symbol.dispose]: () => {
-      clearTimeout(timerId);
+      stopTimer();
       abortController.abort(new DisposedError());
     },
   });
 
-  const timerId = setTimeout(
-    () => abortController.abort(),
-    Math.max(0, derivedTimeout),
-  );
+  const stopTimer = startTimer(() => abortController.abort(), derivedTimeout);
 
   return cancellation as CancellationToken & Disposable;
-}
-
-/**
- * Retrieves the timeout value from the given cancellation token if available.
- * @param cancellation The cancellation token.
- * @returns The timeout value, or undefined if not available.
- */
-export function getTimeout(
-  cancellation: CancellationToken,
-): number | undefined {
-  // deno-lint-ignore no-explicit-any
-  return (cancellation as any)[timeoutSym];
 }

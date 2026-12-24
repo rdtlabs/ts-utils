@@ -1,4 +1,7 @@
-import { CancellationInput } from "../../cancellation/cancellationInput.ts";
+import {
+  type CancellationInput,
+  withCancellation,
+} from "../../cancellation/cancellationInput.ts";
 import type { CancellationToken } from "../../cancellation/CancellationToken.ts";
 import { DeadlineExceededError } from "../../deadline.ts";
 import type { Callable } from "../../types.ts";
@@ -127,17 +130,18 @@ export function rateLimiter(
       callable: Callable<T | PromiseLike<T>>,
       deadline?: CancellationInput,
     ): Promise<T> {
-      const cancellation = CancellationInput.of(deadline);
-      if (cancellation?.isCancelled === true) {
-        throw new DeadlineExceededError();
-      }
+      return await withCancellation(deadline, (cancellation) => {
+        if (cancellation.isCancelled) {
+          throw new DeadlineExceededError();
+        }
 
-      const delayMillis = consumeOrGetDelay(callable);
-      if (delayMillis > 0) {
-        throw new RateLimitExceeded(delayMillis);
-      }
+        const delayMillis = consumeOrGetDelay(callable);
+        if (delayMillis > 0) {
+          throw new RateLimitExceeded(delayMillis);
+        }
 
-      return await run(callable, cancellation);
+        return run(callable, cancellation);
+      });
     },
   });
 }

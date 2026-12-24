@@ -71,15 +71,6 @@ export function __createToken(
   return cancellation;
 }
 
-export function __unwrap(cancellation: CancellationToken): AbortSignal {
-  // deno-lint-ignore no-explicit-any
-  const signal = (cancellation as any)[signalSym];
-  if (!signal) {
-    throw new Error("Invalid cancellation token");
-  }
-  return signal;
-}
-
 export function __isToken(
   cancellation: unknown,
 ): cancellation is CancellationToken {

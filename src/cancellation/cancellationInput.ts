@@ -24,3 +24,30 @@ export const CancellationInput: {
     return input ? cancellationTimeout(input) : __never;
   },
 };
+
+/**
+ * Runs an operation with the token for a CancellationInput. If that token had to
+ * be created from a timeout, its timer is cleared once the operation settles.
+ * Errors thrown synchronously by `run` are not turned into rejections.
+ * @param input The CancellationInput to convert.
+ * @param run The operation to run.
+ * @returns The promise returned by the operation.
+ */
+export function withCancellation<T>(
+  input: CancellationInput | undefined,
+  run: (token: CancellationToken) => Promise<T>,
+): Promise<T> {
+  const token = CancellationInput.of(input);
+  if (token === input || token.state === "none") {
+    return run(token);
+  }
+
+  const dispose = () =>
+    (token as CancellationToken & Disposable)[Symbol.dispose]();
+  try {
+    return run(token).finally(dispose);
+  } catch (e) {
+    dispose();
+    throw e;
+  }
+}

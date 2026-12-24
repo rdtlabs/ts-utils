@@ -69,3 +69,14 @@ Deno.test("Mutex stays usable when cancel and unlock share a tick", async () => 
   assertFalse(m.isLocked);
   assert(m.tryLock());
 });
+
+
+Deno.test("Mutex wait accepts a timeout", async () => {
+  const m = mutex();
+  await m.wait(1000);
+  let error: unknown;
+  await m.wait(5).catch((e) => error = e);
+  assert(error instanceof CancellationError);
+  m.unlock();
+  assert(m.tryLock());
+});
