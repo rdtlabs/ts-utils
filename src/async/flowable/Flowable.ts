@@ -316,7 +316,7 @@ function createFlowProcessor<S, T = S>(
       const observable = createObservable<T>((subscriber) => {
         controller = createCancellation();
         const { token } = controller;
-        (async () => {
+        void (async () => {
           try {
             for await (
               const item of iterateWithPipelines(input, pipeables, token)
