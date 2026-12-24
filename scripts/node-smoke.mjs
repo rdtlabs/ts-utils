@@ -58,3 +58,27 @@ test("fromEvent asks for a target where there is no global one", async () => {
   const { fromEvent } = await load("./async");
   assert.throws(() => fromEvent("ping"), /pass a target/);
 });
+
+test("crypto round trip", async () => {
+  const { Secret, decryptOnce, encryptOnce } = await load("./crypto");
+  const secret = Secret.of("pässword");
+  const message = await secret.encrypt("text");
+  assert.equal(message.iv.byteLength, 12);
+  assert.equal(await secret.decryptAsString(message), "text");
+  assert.deepEqual(
+    await decryptOnce("abc", await encryptOnce("abc", { a: 1 })),
+    { a: 1 },
+  );
+});
+
+test("crypto decrypts the old format", async () => {
+  const { Secret } = await load("./crypto");
+  const { base64 } = await load("./encoding");
+  assert.equal(
+    await Secret.of("abc").decryptAsString({
+      iv: base64.toArrayBuffer("8bN53Z5Y8PM3e1nfQ8Xhkg=="),
+      data: base64.toArrayBuffer("cXa3z8dPPPKMLFDfF1QtJU8Q4/gXHVxtSQ=="),
+    }),
+    "short key",
+  );
+});

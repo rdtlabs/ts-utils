@@ -119,6 +119,22 @@ const encrypted = await secret.encrypt("sensitive data");
 const decrypted = await secret.decrypt(encrypted);
 ```
 
+#### Changed encryption format
+
+New data is encrypted with a key derived from the password by PBKDF2-HMAC-SHA256 (600,000 iterations, random salt). Before, the password itself was the key, repeated or cut to 32 characters, so data encrypted with `"abcabc"` could be decrypted with `"abc"`.
+
+- **Old data still decrypts**, with the same calls. It keeps the weakness above until it is encrypted again.
+- **Older versions of this library cannot decrypt new data.** Update everything that reads the data before anything that writes it.
+- **Storage:** the result still has only `iv` and `data`. `iv` is now 12 bytes instead of 16, and `data` is 25 bytes longer than before.
+- **Cost:** every encrypt and decrypt call derives a key, which takes tens of milliseconds or more, depending on the device. Decrypting old data does not.
+
+To migrate, decrypt the old data and encrypt it again:
+
+```typescript
+const secret = Secret.of("my-password");
+const migrated = await secret.encrypt(await secret.decrypt(old));
+```
+
 ### `/encoding` - Encoding Utilities
 
 Base64 and hex encoding/decoding:
